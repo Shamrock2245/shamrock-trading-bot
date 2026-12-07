@@ -4,9 +4,12 @@
     python3 scripts/walk_forward_tuner.py --once
     python3 scripts/walk_forward_tuner.py          # loop every WALK_FORWARD_TUNER_INTERVAL_HOURS
 
-Reads data/candles/*_1h.csv (the candle-recorder mount). Does not fetch, does
-not edit .env, does not import the promote gate, and does not place orders.
-Predator exits are not searched: the control vs atr2x_8h test stays as it is.
+Reads data/candles/*_1h.csv (the candle-recorder mount) and the sleeve's
+forward paper closes in output/trades.json. The rsi_dip_v1 judgment uses both:
+candle walk-forward for parameter search, and the journal for the params that
+are actually running. Does not fetch, does not edit .env, does not import the
+promote gate, and does not place orders. Predator exits are not searched.
+New exit A/B variants are not assigned (PAPER_EXIT_AB_ENABLED is off).
 """
 from __future__ import annotations
 
@@ -21,6 +24,7 @@ from pathlib import Path
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from core.rsi_dip_readiness import load_closes  # noqa: E402
 from core.walk_forward_tuner import (  # noqa: E402
     FUNDING_CARRY_NOTE,
     TAKER_FEE,
@@ -166,9 +170,14 @@ def _log_strategy(row: dict) -> None:
     )
 
 
-def run_report(root: Path) -> dict:
+def _trades_path() -> Path:
+    return Path(os.getenv("TRADES_FILE", "output/trades.json"))
+
+
+def run_report(root: Path, trades_path: Path | None = None) -> dict:
     """Build the recommendation. The only side effect is the caller's file write."""
     candles = load_candles(root)
+    paper_closes = load_closes(trades_path if trades_path is not None else _trades_path())
     guards = guard_config()
     report = empty_report("ok" if candles else "no_candle_data")
     report.update({
@@ -181,8 +190,9 @@ def run_report(root: Path) -> dict:
         "changes_applied": False,
     })
     if not candles:
+        rsi_empty = tune_rsi_dip({}, guards=guards, forward_paper=paper_closes)
         report["strategies"] = {
-            "rsi_dip_v1": {"strategy": "rsi_dip_v1", "recommend": False, "reason": "no_candle_data", "applied": False},
+            "rsi_dip_v1": rsi_empty,
             "predator_v1": {
                 "strategy": "predator_v1",
                 "recommend": False,
@@ -193,10 +203,19 @@ def run_report(root: Path) -> dict:
         }
         return report
     try:
-        rsi = tune_rsi_dip(candles, guards=guards)
+        rsi = tune_rsi_dip(candles, guards=guards, forward_paper=paper_closes)
     except Exception as exc:
         logger.exception("rsi dip tune failed")
-        rsi = {"strategy": "rsi_dip_v1", "recommend": False, "reason": "tune_failed", "error": str(exc), "applied": False}
+        from core.rsi_dip_readiness import metrics_from_closes
+        rsi = {
+            "strategy": "rsi_dip_v1",
+            "recommend": False,
+            "reason": "tune_failed",
+            "error": str(exc),
+            "applied": False,
+            "forward_paper": metrics_from_closes(paper_closes),
+            "evaluation_sources": ["recorded_candles", "forward_paper_trades"],
+        }
     rsi["applied"] = False
     report["strategies"]["rsi_dip_v1"] = rsi
 

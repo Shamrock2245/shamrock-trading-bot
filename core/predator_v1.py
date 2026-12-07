@@ -55,6 +55,16 @@ def enabled() -> bool:
     return _flag("PREDATOR_V1_ENABLED", "false")
 
 
+def entries_paused() -> bool:
+    """Stop new Predator entries. Open positions are still managed elsewhere.
+
+    Code default is off so tests and a flipped flag keep the entry path.
+    The paper host sets PREDATOR_V1_PAUSED=true (.env.example and the CI sed).
+    Scans keep running; evaluate_entry denies before an order is placed.
+    """
+    return _flag("PREDATOR_V1_PAUSED", "false")
+
+
 def paper_chop_half_size_enabled() -> bool:
     """Paper-only: allow CHOP/RANGE entries at 0.5×. Live always blocks chop."""
     return _flag("PREDATOR_PAPER_CHOP_HALF_SIZE", "true")
@@ -148,6 +158,9 @@ def evaluate_entry(
         if persist:
             _write_snapshot(verdict, last_block=None)
         return verdict
+
+    if entries_paused():
+        return _reject(coin_u, direction_u, regime, hour, "entries_paused", persist)
 
     if coin_u in hard_ban():
         return _reject(coin_u, direction_u, regime, hour, "hard_banned", persist)
@@ -461,6 +474,7 @@ def snapshot_payload(last, last_block=None) -> dict:
 
     return {
         "enabled": enabled(),
+        "entries_paused": entries_paused(),
         "expansion_only": _flag("PREDATOR_EXPANSION_ONLY", "true"),
         "paper_chop_half_size": paper_chop_half_size_enabled(),
         "block_toxic_hours": _flag("PREDATOR_BLOCK_TOXIC_HOURS", "true"),

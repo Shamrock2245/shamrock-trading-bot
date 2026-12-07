@@ -118,8 +118,8 @@ jobs:
               sed -i 's/^HL_PERPS_LOSS_COOLDOWN_MIN=.*/HL_PERPS_LOSS_COOLDOWN_MIN=10/' .env
               sed -i 's/^HL_PERPS_EMERGENCY_COOLDOWN_MIN=.*/HL_PERPS_EMERGENCY_COOLDOWN_MIN=60/' .env
               grep -q '^GEM_SCANNER_DENYLIST=' .env && sed -i 's/^GEM_SCANNER_DENYLIST=.*/GEM_SCANNER_DENYLIST=AERO/' .env || echo 'GEM_SCANNER_DENYLIST=AERO' >> .env
-              sed -i 's/^HYPERLIQUID_MAX_POSITIONS=.*/HYPERLIQUID_MAX_POSITIONS=4/' .env
-              sed -i 's/^HL_PERPS_MAX_POSITIONS=.*/HL_PERPS_MAX_POSITIONS=4/' .env || echo 'HL_PERPS_MAX_POSITIONS=4' >> .env
+              sed -i 's/^HYPERLIQUID_MAX_POSITIONS=.*/HYPERLIQUID_MAX_POSITIONS=5/' .env
+              sed -i 's/^HL_PERPS_MAX_POSITIONS=.*/HL_PERPS_MAX_POSITIONS=5/' .env || echo 'HL_PERPS_MAX_POSITIONS=5' >> .env
               grep -q '^HL_PERPS_VOL_BUCKET_LOW_PCT=' .env && sed -i 's/^HL_PERPS_VOL_BUCKET_LOW_PCT=.*/HL_PERPS_VOL_BUCKET_LOW_PCT=1.5/' .env || echo 'HL_PERPS_VOL_BUCKET_LOW_PCT=1.5' >> .env
               grep -q '^HL_PERPS_VOL_BUCKET_HIGH_PCT=' .env && sed -i 's/^HL_PERPS_VOL_BUCKET_HIGH_PCT=.*/HL_PERPS_VOL_BUCKET_HIGH_PCT=3.0/' .env || echo 'HL_PERPS_VOL_BUCKET_HIGH_PCT=3.0' >> .env
               # Full hard-ban list — keep in lockstep with core/hl_perps_scanner.py + core/predator_v1.py
@@ -127,9 +127,11 @@ jobs:
               # 2026-09-28: Predator v1 expansion-only gate — PAPER ONLY (paper lock below stays true)
               grep -q '^HL_PERPS_ALLOWLIST=' .env && sed -i 's/^HL_PERPS_ALLOWLIST=.*/HL_PERPS_ALLOWLIST=BTC,AAVE,MON,DYDX,VVV,XMR,TNSR,VIRTUAL,BANANA,RESOLV,LTC,JUP,PUMP,AERO,INJ,LINK,SKY,SYRUP/' .env || echo 'HL_PERPS_ALLOWLIST=BTC,AAVE,MON,DYDX,VVV,XMR,TNSR,VIRTUAL,BANANA,RESOLV,LTC,JUP,PUMP,AERO,INJ,LINK,SKY,SYRUP' >> .env
               grep -q '^PREDATOR_V1_ENABLED=' .env && sed -i 's/^PREDATOR_V1_ENABLED=.*/PREDATOR_V1_ENABLED=true/' .env || echo 'PREDATOR_V1_ENABLED=true' >> .env
+              grep -q '^PREDATOR_V1_PAUSED=' .env && sed -i 's/^PREDATOR_V1_PAUSED=.*/PREDATOR_V1_PAUSED=true/' .env || echo 'PREDATOR_V1_PAUSED=true' >> .env
               # 2026-11-18: paper-only RSI dip sleeve (frozen params; code default off).
               # Does not change MODE, the promote gate, or the Predator exit A/B.
               grep -q '^RSI_DIP_V1_ENABLED=' .env && sed -i 's/^RSI_DIP_V1_ENABLED=.*/RSI_DIP_V1_ENABLED=true/' .env || echo 'RSI_DIP_V1_ENABLED=true' >> .env
+              grep -q '^RSI_DIP_MAX_CONCURRENT=' .env && sed -i 's/^RSI_DIP_MAX_CONCURRENT=.*/RSI_DIP_MAX_CONCURRENT=5/' .env || echo 'RSI_DIP_MAX_CONCURRENT=5' >> .env
               grep -q '^RSI_DIP_STOP_COOLDOWN_HOURS=' .env && sed -i 's/^RSI_DIP_STOP_COOLDOWN_HOURS=.*/RSI_DIP_STOP_COOLDOWN_HOURS=6/' .env || echo 'RSI_DIP_STOP_COOLDOWN_HOURS=6' >> .env
               grep -q '^RSI_DIP_STOP_REARM_RSI=' .env && sed -i 's/^RSI_DIP_STOP_REARM_RSI=.*/RSI_DIP_STOP_REARM_RSI=35/' .env || echo 'RSI_DIP_STOP_REARM_RSI=35' >> .env
               grep -q '^STRATEGY_TOURNAMENT_ENABLED=' .env && sed -i 's/^STRATEGY_TOURNAMENT_ENABLED=.*/STRATEGY_TOURNAMENT_ENABLED=true/' .env || echo 'STRATEGY_TOURNAMENT_ENABLED=true' >> .env
@@ -157,7 +159,7 @@ jobs:
               grep -q '^PAPER_BREAK_EVEN_BUFFER_PCT=' .env && sed -i 's/^PAPER_BREAK_EVEN_BUFFER_PCT=.*/PAPER_BREAK_EVEN_BUFFER_PCT=0.12/' .env || echo 'PAPER_BREAK_EVEN_BUFFER_PCT=0.12' >> .env
               grep -q '^HL_PERPS_PAPER_STRETCHED_TP_PENALTY=' .env && sed -i 's/^HL_PERPS_PAPER_STRETCHED_TP_PENALTY=.*/HL_PERPS_PAPER_STRETCHED_TP_PENALTY=10/' .env || echo 'HL_PERPS_PAPER_STRETCHED_TP_PENALTY=10' >> .env
               # 2026-10-21: paper-only exit A/B (structure SL vs 2xATR SL + 8h loss timeout)
-              grep -q '^PAPER_EXIT_AB_ENABLED=' .env && sed -i 's/^PAPER_EXIT_AB_ENABLED=.*/PAPER_EXIT_AB_ENABLED=true/' .env || echo 'PAPER_EXIT_AB_ENABLED=true' >> .env
+              grep -q '^PAPER_EXIT_AB_ENABLED=' .env && sed -i 's/^PAPER_EXIT_AB_ENABLED=.*/PAPER_EXIT_AB_ENABLED=false/' .env || echo 'PAPER_EXIT_AB_ENABLED=false' >> .env
               grep -q '^PAPER_EXIT_AB_ATR_MULT=' .env && sed -i 's/^PAPER_EXIT_AB_ATR_MULT=.*/PAPER_EXIT_AB_ATR_MULT=2.0/' .env || echo 'PAPER_EXIT_AB_ATR_MULT=2.0' >> .env
               grep -q '^PAPER_EXIT_AB_ATR_TIMEOUT_HOURS=' .env && sed -i 's/^PAPER_EXIT_AB_ATR_TIMEOUT_HOURS=.*/PAPER_EXIT_AB_ATR_TIMEOUT_HOURS=8.0/' .env || echo 'PAPER_EXIT_AB_ATR_TIMEOUT_HOURS=8.0' >> .env
               grep -q '^PAPER_EXIT_AB_SALT=' .env && sed -i 's/^PAPER_EXIT_AB_SALT=.*/PAPER_EXIT_AB_SALT=predator-ab-v1/' .env || echo 'PAPER_EXIT_AB_SALT=predator-ab-v1' >> .env
@@ -177,12 +179,12 @@ jobs:
               grep -q '^HL_PERPS_MAX_OPENS_PER_DAY=' .env && sed -i 's/^HL_PERPS_MAX_OPENS_PER_DAY=.*/HL_PERPS_MAX_OPENS_PER_DAY=6/' .env || echo 'HL_PERPS_MAX_OPENS_PER_DAY=6' >> .env
               grep -q '^HL_PERPS_EDGE_SIZING_ENABLED=' .env && sed -i 's/^HL_PERPS_EDGE_SIZING_ENABLED=.*/HL_PERPS_EDGE_SIZING_ENABLED=true/' .env || echo 'HL_PERPS_EDGE_SIZING_ENABLED=true' >> .env
               grep -q '^HL_PERPS_BLOCKED_HOURS_ET=' .env && sed -i 's/^HL_PERPS_BLOCKED_HOURS_ET=.*/HL_PERPS_BLOCKED_HOURS_ET=/' .env || echo 'HL_PERPS_BLOCKED_HOURS_ET=' >> .env
-              grep -q '^HL_PERPS_MAX_TOTAL_EXPOSURE=' .env && sed -i 's/^HL_PERPS_MAX_TOTAL_EXPOSURE=.*/HL_PERPS_MAX_TOTAL_EXPOSURE=1400/' .env || echo 'HL_PERPS_MAX_TOTAL_EXPOSURE=1400' >> .env
+              grep -q '^HL_PERPS_MAX_TOTAL_EXPOSURE=' .env && sed -i 's/^HL_PERPS_MAX_TOTAL_EXPOSURE=.*/HL_PERPS_MAX_TOTAL_EXPOSURE=1750/' .env || echo 'HL_PERPS_MAX_TOTAL_EXPOSURE=1750' >> .env
               # 2026-10-21: real funding feed scores in paper only; live stays off until reviewed
               grep -q '^HL_PERPS_FUNDING_SCORE_LIVE=' .env && sed -i 's/^HL_PERPS_FUNDING_SCORE_LIVE=.*/HL_PERPS_FUNDING_SCORE_LIVE=false/' .env || echo 'HL_PERPS_FUNDING_SCORE_LIVE=false' >> .env
               # Executor gates MUST match scanner — stale 65 / 2500 caused zero fills after 2026-07-17 deploy
               grep -q '^HYPERLIQUID_MIN_GEM_SCORE=' .env && sed -i 's/^HYPERLIQUID_MIN_GEM_SCORE=.*/HYPERLIQUID_MIN_GEM_SCORE=55/' .env || echo 'HYPERLIQUID_MIN_GEM_SCORE=55' >> .env
-              grep -q '^HYPERLIQUID_MAX_TOTAL_EXPOSURE=' .env && sed -i 's/^HYPERLIQUID_MAX_TOTAL_EXPOSURE=.*/HYPERLIQUID_MAX_TOTAL_EXPOSURE=1400/' .env || echo 'HYPERLIQUID_MAX_TOTAL_EXPOSURE=1400' >> .env
+              grep -q '^HYPERLIQUID_MAX_TOTAL_EXPOSURE=' .env && sed -i 's/^HYPERLIQUID_MAX_TOTAL_EXPOSURE=.*/HYPERLIQUID_MAX_TOTAL_EXPOSURE=1750/' .env || echo 'HYPERLIQUID_MAX_TOTAL_EXPOSURE=1750' >> .env
               # Force free-tier mini-class OpenAI model while leaving the server-side secret key untouched.
               grep -q '^OPENAI_MODEL=' .env && sed -i 's/^OPENAI_MODEL=.*/OPENAI_MODEL=gpt-5-mini/' .env || echo 'OPENAI_MODEL=gpt-5-mini' >> .env
               # Force-correct auto-blacklist vars (append if missing, replace if exists)

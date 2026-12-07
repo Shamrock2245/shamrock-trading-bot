@@ -20,7 +20,7 @@ from styles import (
     PREMIUM_CSS, PLOTLY_LAYOUT, PLOTLY_LAYOUT_HLEGEND,
     ACCENT, CHAIN_COLORS, DANGER, WARNING, INFO, PURPLE,
 )
-from state import get_trades, get_positions, get_bot_status
+from state import get_trades, get_positions, get_bot_status, get_rsi_dip_readiness
 from nav import render_nav
 
 st.set_page_config(page_title="Paper P&L | Shamrock", page_icon="📈", layout="wide")
@@ -70,6 +70,20 @@ st.markdown(
     '</div>',
     unsafe_allow_html=True,
 )
+
+# ── RSI dip sleeve readiness (report only; separate from the Predator gate) ─
+_dip = get_rsi_dip_readiness() or {}
+if _dip:
+    _ready = bool((_dip.get("gates") or {}).get("ready"))
+    st.markdown("**rsi_dip_v1 paper readiness** — report only, does not promote")
+    _c1, _c2, _c3, _c4, _c5, _c6 = st.columns(6)
+    _c1.metric("Closes", f"{_dip.get('closes', 0)} / 50")
+    _c2.metric("Win rate", f"{float(_dip.get('win_rate') or 0) * 100:.1f}%")
+    _c3.metric("Profit factor", f"{float(_dip.get('profit_factor') or 0):.2f}")
+    _c4.metric("Net", f"${float(_dip.get('net_pnl') or 0):+,.2f}")
+    _c5.metric("Max drawdown", f"${float(_dip.get('max_drawdown') or 0):,.2f}")
+    _c6.metric("Ready", "YES" if _ready else "NO")
+    st.caption("Same bar as the promote gate (≥50 closes, WR ≥50%, PF ≥1.30). This panel does not flip live.")
 
 # ── Load Data ────────────────────────────────────────────────────────────────
 _BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
