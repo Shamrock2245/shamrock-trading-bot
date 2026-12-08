@@ -70,25 +70,17 @@ logger = logging.getLogger(__name__)
 # ─────────────────────────────────────────────────────────────────────────────
 # Sentry SDK — production error tracking & performance monitoring
 # ─────────────────────────────────────────────────────────────────────────────
+# Unknown SDK options (sentry-sdk 3.0 dropped profiles_sample_rate) used to
+# raise TypeError here and crash-loop the bot. init_sentry drops rejected
+# options and swallows every init failure.
 try:
-    import sentry_sdk
-    _sentry_dsn = os.environ.get("SENTRY_DSN", "")
-    if _sentry_dsn:
-        sentry_sdk.init(
-            dsn=_sentry_dsn,
-            traces_sample_rate=0.1,   # 10% performance traces
-            profiles_sample_rate=0.1,
-            environment=os.environ.get("MODE", "paper"),
-            release=f"shamrock-bot@{os.environ.get('GIT_SHA', 'dev')}",
-            enable_tracing=True,
-            send_default_pii=False,   # SECURITY: Don't send request headers (may contain API keys)
-            enable_logs=True,         # Auto-forward Python logging to Sentry
-        )
-        logger.info("🛡️  Sentry initialized — production error tracking active")
-    else:
-        logger.debug("Sentry DSN not set — error tracking disabled")
-except ImportError:
-    logger.debug("sentry-sdk not installed — error tracking disabled")
+    from core.sentry_init import init_sentry
+    init_sentry()
+except Exception as _sentry_exc:
+    logger.warning(
+        "Sentry setup failed (%s) — trading loop continues without it",
+        _sentry_exc,
+    )
 
 # Module-level scanner reference — set in run_bot_loop(), used by Moralis Streams closure
 _gem_scanner: "GemScanner | None" = None
