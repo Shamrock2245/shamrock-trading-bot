@@ -58,7 +58,7 @@ python-telegram-bot>=20.0    # Telegram bot alerts
 reflex>=0.4.0                # Premium React/Next.js UI dashboard
 
 # ── Observability ─────────────────────────────────────────────────────────────
-sentry-sdk>=2.0.0            # Production error tracking & performance monitoring
+sentry-sdk>=2.0.0,<4         # 3.0 dropped profiles_sample_rate; cap the major so a 4.x float cannot crash boot
 py-spy>=0.3.14               # Live flamegraph profiling for running bot process
 
 # ── Utilities ────────────────────────────────────────────────────────────────
