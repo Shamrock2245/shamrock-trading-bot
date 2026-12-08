@@ -2,6 +2,7 @@
 import json
 import threading
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -17,6 +18,8 @@ def _exec(monkeypatch, tmp_path, paper=True, mid=10.0, info=None):
     for k in ("PAPER_EXIT_AB_ENABLED", "PAPER_EXIT_AB_ATR_MULT", "PAPER_EXIT_AB_ATR_TIMEOUT_HOURS",
               "PAPER_EXIT_AB_SALT"):
         monkeypatch.delenv(k, raising=False)
+    # Mechanism tests opt in. The deployed default is off (no new variant assignment).
+    monkeypatch.setenv("PAPER_EXIT_AB_ENABLED", "true")
     monkeypatch.setattr(hx, "_PAPER_POSITIONS_FILE", tmp_path / "hl_paper_positions.json")
     monkeypatch.setattr(hx, "_TRAILING_STATE_FILE", tmp_path / "trail.json")
     import core.position_monitor as pm
@@ -94,6 +97,42 @@ def test_live_mode_never_runs_ab(monkeypatch, tmp_path):
     e = _exec(monkeypatch, tmp_path, info=_Info())
     monkeypatch.setattr(cs, "get_current_mode", lambda: "live")
     assert e._paper_exit_ab_apply("INJ", "long", 10.0, 9.7) == {}
+
+
+def test_assignment_is_off_unless_the_flag_is_on(monkeypatch, tmp_path):
+    """New opens are untagged. An already-tagged atr2x_8h position still times out at 8h."""
+    monkeypatch.delenv("PAPER_EXIT_AB_ENABLED", raising=False)
+    monkeypatch.setenv("MODE", "paper")
+    monkeypatch.setenv("PAPER_MODE_LOCKED", "true")
+    assert ab.ab_enabled() is False
+    e = _exec(monkeypatch, tmp_path, info=_Info())
+    monkeypatch.delenv("PAPER_EXIT_AB_ENABLED", raising=False)
+    r = e._paper_open_position("INJ", "buy", 50.0, 3, 70, stop_loss_price=9.7, take_profit_price=10.9)
+    assert r["stop_loss"] == pytest.approx(9.7)
+    assert "exit_variant" not in _rows(tmp_path)[-1]
+    assert e.positions["INJ"].exit_variant == ""
+    # Ending assignment does not change how an existing ATR-arm position is managed.
+    monkeypatch.setenv("WINNING_LOSS_TIMEOUT_HOURS", "4.0")
+    cfg = ab.winning_config_for(ab.ATR_ARM, is_paper=True)
+    assert cfg is not None and cfg.loss_timeout_hours == 8.0
+    now = datetime(2026, 10, 21, 20, 0, tzinfo=timezone.utc)
+    held = dict(coin="INJ", current_price=9.95, entry_price=10.0,
+                entry_time=now - timedelta(hours=5), side="long", now=now)
+    assert not evaluate_position(**held, config=cfg).should_close
+    held["entry_time"] = now - timedelta(hours=8.5)
+    assert evaluate_position(**held, config=cfg).should_close
+
+
+def test_exit_ab_flag_is_off_in_code_env_and_ci():
+    root = Path(__file__).resolve().parents[1]
+    src = (root / "core" / "paper_exit_ab.py").read_text()
+    assert 'os.getenv("PAPER_EXIT_AB_ENABLED", "false")' in src
+    env = (root / ".env.example").read_text()
+    ci = (root / ".github" / "workflows" / "ci.yml").read_text()
+    assert "PAPER_EXIT_AB_ENABLED=false" in env
+    assert "s/^PAPER_EXIT_AB_ENABLED=.*/PAPER_EXIT_AB_ENABLED=false/" in ci
+    assert "PAPER_MODE_LOCKED=false" not in ci
+    assert "MODE=live" not in ci
 
 
 def test_disabled_flag(monkeypatch, tmp_path):

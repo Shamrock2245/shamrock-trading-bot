@@ -657,6 +657,17 @@ def get_predator_state() -> dict:
     """Read Predator v1 snapshot written by core/predator_v1.py."""
     return _read_json("predator_v1.json", {})
 
+
+def get_rsi_dip_readiness() -> dict:
+    """rsi_dip_v1 paper readiness. Report only; it does not promote."""
+    mirrored = _read_json("rsi_dip_v1_readiness.json", {})
+    if mirrored:
+        return mirrored
+    return _read_raw_json(
+        Path(os.getenv("RSI_DIP_READINESS_FILE", "output/rsi_dip_v1_readiness.json")),
+        {},
+    )
+
 def get_hl_scanner_state() -> dict:
     """Read the latest Hyperliquid scanner state."""
     return _read_json("hl_perps_state.json", {})

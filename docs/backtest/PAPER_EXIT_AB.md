@@ -29,4 +29,4 @@ Each trade's arm comes from `sha256("predator-ab-v1|COIN|UTC open hour")`. The l
 - Compare the arms on PF and avg PnL per position, not on net PnL alone.
 
 ## Settings (Three-File Rule)
-`PAPER_EXIT_AB_ENABLED=true`, `PAPER_EXIT_AB_ATR_MULT=2.0`, `PAPER_EXIT_AB_ATR_TIMEOUT_HOURS=8.0`, `PAPER_EXIT_AB_SALT=predator-ab-v1`
+`PAPER_EXIT_AB_ENABLED=false` (assignment ended; existing atr2x_8h positions still time out at 8h), `PAPER_EXIT_AB_ATR_MULT=2.0`, `PAPER_EXIT_AB_ATR_TIMEOUT_HOURS=8.0`, `PAPER_EXIT_AB_SALT=predator-ab-v1`

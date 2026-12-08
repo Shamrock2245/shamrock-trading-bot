@@ -9,7 +9,7 @@ not apply them):
   * long when RSI(14) <= 20 (Wilder / pandas ewm alpha=1/14, same as the study)
   * exit when RSI(14) >= 50, or after 12 hours, whichever comes first
   * stop = entry − 3 × ATR(14); checked before the RSI and time exits
-  * at most 3 open positions in this sleeve
+  * at most RSI_DIP_MAX_CONCURRENT open positions in this sleeve (default 5)
   * universe = Predator allowlist minus the hard-ban list
 
 A stop-out is different from an RSI or time exit: that coin stays blocked
@@ -48,7 +48,8 @@ RSI_EXIT = 50.0
 MAX_HOLD_HOURS = 12.0
 ATR_PERIOD = 14
 ATR_MULT = 3.0
-MAX_CONCURRENT = 3
+# Default sleeve book. Live value is concurrent_cap() (RSI_DIP_MAX_CONCURRENT).
+MAX_CONCURRENT = 5
 TIMEFRAME = "1h"
 CANDLE_LOOKBACK_HOURS = 120
 MIN_MARGIN_USD = 10.0
@@ -74,6 +75,22 @@ def rearm_level() -> float:
     """RSI that must print after the stop before the coin can arm again. <= 0 disables."""
     level = _env_float("RSI_DIP_STOP_REARM_RSI", "35")
     return level if level > 0 else 0.0
+
+
+def concurrent_cap() -> int:
+    """Open rsi_dip_v1 positions allowed at once. Default 5.
+
+    RSI_DIP_MAX_CONCURRENT overrides it. A non-positive or unreadable value
+    falls back to the default. The cap clamps at 10 so a bad env cannot
+    open an unbounded book; the account position and exposure caps still bind.
+    """
+    try:
+        n = int(float(os.getenv("RSI_DIP_MAX_CONCURRENT", "5")))
+    except (TypeError, ValueError):
+        n = MAX_CONCURRENT
+    if n < 1:
+        n = MAX_CONCURRENT
+    return min(n, 10)
 
 
 def now_ts() -> float:
@@ -378,31 +395,35 @@ def sleeve_admission(
     coin: str,
     open_sleeve: set[str],
     *,
-    max_concurrent: int = MAX_CONCURRENT,
+    max_concurrent: Optional[int] = None,
 ) -> tuple[bool, str]:
-    """Concurrent sleeve cap (default 3), one position per coin."""
+    """Concurrent sleeve cap (default 5), one position per coin."""
     c = (coin or "").strip().upper()
     if not c:
         return False, "bad_coin"
     if c in open_sleeve:
         return False, "already_open"
-    try:
-        cap = int(max_concurrent)
-    except (TypeError, ValueError):
-        cap = MAX_CONCURRENT
+    if max_concurrent is None:
+        cap = concurrent_cap()
+    else:
+        try:
+            cap = int(max_concurrent)
+        except (TypeError, ValueError):
+            cap = concurrent_cap()
     if cap <= 0 or len(open_sleeve) >= cap:
         return False, "sleeve_cap"
     return True, "ok"
 
 
 def _sleeve_slot_cap() -> int:
-    """Tournament cap. A failure leaves the sleeve at its own max of 3."""
+    """Tournament cap. A failure leaves the sleeve at concurrent_cap()."""
+    own = concurrent_cap()
     try:
         from core.strategy_tournament import slot_cap
-        return int(slot_cap(STRATEGY, MAX_CONCURRENT))
+        return int(slot_cap(STRATEGY, own))
     except Exception as exc:
         logger.debug(f"[RSI-DIP] tournament cap unavailable: {exc}")
-        return MAX_CONCURRENT
+        return own
 
 
 def plan_margin_usd(
@@ -455,9 +476,15 @@ def plan_margin_usd(
         caps.append(float(max_loss_usd) / (lev * stop_frac))
     if caps:
         size = min(size, *caps)
+    size = round(size, 2)
+    # round() can push margin × leverage a cent over the notional cap
+    # (116.67 × 3 = 350.01). Floor so five full positions still fit in
+    # 5 × the notional cap.
+    if max_notional_usd and lev and size * lev > float(max_notional_usd):
+        size = int((float(max_notional_usd) / lev) * 100) / 100.0
     if size < MIN_MARGIN_USD:
         return None
-    return round(size, 2)
+    return size
 
 
 def closed_bars(candles, now_ms: Optional[int] = None) -> list[tuple]:
@@ -657,12 +684,13 @@ def _manage_entries(scanner, executor) -> list[str]:
         freq = scanner._goal_frequency_params()
     except Exception:
         freq = {}
-    goal_slots = int(freq.get("max_positions") or 0)
+    # Account book (HYPERLIQUID_MAX_POSITIONS), not the daily-goal slot shrink.
+    # bank_it / catch_up cut Predator's frequency (3 or 4). Applying that here
+    # would pin this sleeve under its own cap on the days it is meant to fill.
+    # Exposure, per-position notional, the daily-loss breaker, and the daily
+    # open cap still apply below and inside open_paper_sleeve.
     exec_slots = int(getattr(executor, "max_positions", 0) or 0)
-    if goal_slots and exec_slots:
-        global_max = min(goal_slots, exec_slots)
-    else:
-        global_max = goal_slots or exec_slots or 4
+    global_max = exec_slots or concurrent_cap()
     size_mult = float(freq.get("size_multiplier") or 1.0)
     try:
         from core.hl_perps_scanner import (
@@ -771,6 +799,11 @@ def run_sleeve(scanner, *, allow_entries: bool = True) -> list[str]:
         publish()
     except Exception as exc:
         logger.debug(f"[RSI-DIP] tournament status skipped: {exc}")
+    try:
+        from core.rsi_dip_readiness import publish as publish_readiness
+        publish_readiness()
+    except Exception as exc:
+        logger.debug(f"[RSI-DIP] readiness report skipped: {exc}")
     acted = _manage_exits(scanner, executor)
     if allow_entries:
         acted.extend(_manage_entries(scanner, executor))

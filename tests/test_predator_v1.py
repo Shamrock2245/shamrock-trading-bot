@@ -315,6 +315,45 @@ def test_scanner_predator_import_failure_fails_closed(monkeypatch, _no_snapshot)
     scanner.hl_executor.open_long.assert_not_called()
 
 
+def test_scanner_pause_does_not_open_and_an_open_position_still_closes(
+    monkeypatch, _no_snapshot, tmp_path,
+):
+    from tests.test_paper_exit_ab import _exec
+
+    sc = _reload_scanner(
+        monkeypatch,
+        PREDATOR_V1_ENABLED="true",
+        PREDATOR_V1_PAUSED="true",
+        HL_PERPS_ALLOWLIST="AAVE,GMX",
+    )
+    _patch_regime(monkeypatch, "TRENDING")
+    scanner = _ready_scanner(sc)
+    assert scanner._execute_signal(_gmx_signal()) is False
+    scanner.hl_executor.open_long.assert_not_called()
+    verdict = evaluate_entry(
+        "AAVE", "long", "Trending", now=_noon_et(), persist=False,
+    )
+    assert verdict.allow is False
+    assert verdict.reason == "entries_paused"
+
+    monkeypatch.setenv("PREDATOR_V1_PAUSED", "false")
+    allowed = evaluate_entry(
+        "AAVE", "long", "Trending", now=_noon_et(), persist=False,
+    )
+    assert allowed.allow is True
+
+    monkeypatch.setenv("PREDATOR_V1_PAUSED", "true")
+    e = _exec(monkeypatch, tmp_path, info=None)
+    opened = e._paper_open_position(
+        "INJ", "buy", 50.0, 3, 70, stop_loss_price=9.7, take_profit_price=10.9,
+    )
+    assert opened and "INJ" in e.positions
+    # Pause is an entry gate. The close path does not read the flag.
+    closed = e._paper_close_position("INJ", fill_price=10.4, exit_reason="paper_tp")
+    assert closed
+    assert "INJ" not in e.positions
+
+
 def test_scanner_predator_disabled_is_legacy(monkeypatch, _no_snapshot):
     sc = _reload_scanner(
         monkeypatch, PREDATOR_V1_ENABLED="false", HL_PERPS_ALLOWLIST="AAVE"
@@ -352,6 +391,7 @@ def test_three_file_rule_predator_vars():
     ci = _ci_sets()
     for key in (
         "PREDATOR_V1_ENABLED",
+        "PREDATOR_V1_PAUSED",
         "PREDATOR_EXPANSION_ONLY",
         "PREDATOR_PAPER_CHOP_HALF_SIZE",
         "PREDATOR_BLOCK_TOXIC_HOURS",
@@ -364,6 +404,9 @@ def test_three_file_rule_predator_vars():
         assert key in ci, f"{key} missing from CI deploy sed block"
         assert env[key] == ci[key], f"{key}: .env.example={env[key]!r} ci={ci[key]!r}"
     assert ci["PREDATOR_V1_ENABLED"] == "true"
+    assert ci["PREDATOR_V1_PAUSED"] == "true"
+    paused_src = (_REPO / "core" / "predator_v1.py").read_text()
+    assert '_flag("PREDATOR_V1_PAUSED", "false")' in paused_src
     assert _csv(env["HL_PERPS_ALLOWLIST"]) == _csv(pv1._DEFAULT_ALLOWLIST)
     assert _csv(env["HL_PERPS_HARD_BAN_COINS"]) == _csv(pv1._DEFAULT_HARD_BAN)
 
@@ -384,6 +427,16 @@ def test_three_file_rule_hl_risk_vars():
         assert key in env, f"{key} missing from .env.example"
         assert key in ci, f"{key} missing from CI deploy sed block"
         assert env[key] == ci[key], f"{key}: .env.example={env[key]!r} ci={ci[key]!r}"
+    assert env["HL_PERPS_MAX_POSITIONS"] == "5"
+    assert env["HYPERLIQUID_MAX_POSITIONS"] == "5"
+    assert env["HL_PERPS_MAX_TOTAL_EXPOSURE"] == "1750"
+    assert env["HYPERLIQUID_MAX_TOTAL_EXPOSURE"] == "1750"
+    scanner_src = (_REPO / "core" / "hl_perps_scanner.py").read_text()
+    settings_src = (_REPO / "config" / "settings.py").read_text()
+    assert 'os.getenv("HL_PERPS_MAX_POSITIONS", "5")' in scanner_src
+    assert 'os.getenv("HL_PERPS_MAX_TOTAL_EXPOSURE", "1750.0")' in scanner_src
+    assert 'os.getenv("HYPERLIQUID_MAX_TOTAL_EXPOSURE", "1750.0")' in settings_src
+    assert 'os.getenv("HYPERLIQUID_MAX_POSITIONS", "5")' in settings_src
 
 
 

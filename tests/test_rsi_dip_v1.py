@@ -80,10 +80,11 @@ def _exec(monkeypatch, tmp_path, *, paper=True):
     e.daily_pnl = 0.0
     e.daily_pnl_reset_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     e.daily_loss_limit = 80.0
-    e.max_positions = 4
+    e.max_positions = 5
     e.max_position_usd = 150.0
     e.max_notional_usd = 350.0
-    e.max_total_exposure = 1400.0
+    e.max_total_exposure = 1750.0
+    monkeypatch.setenv("RSI_DIP_READINESS_FILE", str(tmp_path / "rsi_dip_v1_readiness.json"))
     e.max_margin_equity_pct = 0.15
     e.stop_loss_pct = 2.5
     e.take_profit_pct = 6.0
@@ -111,7 +112,8 @@ class _Scan:
         return self.candles.get(coin, [])
 
     def _goal_frequency_params(self):
-        return {"max_positions": 4, "size_multiplier": 1.0}
+        # Goal-engine slot shrink must not cap the sleeve. 3 is bank_it.
+        return {"max_positions": 3, "size_multiplier": 1.0}
 
     def _check_daily_reset(self):
         self._reset += 1
@@ -173,13 +175,24 @@ def test_atr_stop_is_three_times_atr_below_entry():
 
 # ── position cap ─────────────────────────────────────────────────────────────
 
-def test_sleeve_position_cap_is_three():
-    assert dip.MAX_CONCURRENT == 3
-    assert dip.sleeve_admission("LINK", {"AAVE", "BTC"}) == (True, "ok")
+def test_sleeve_position_cap_defaults_to_five(monkeypatch):
+    monkeypatch.delenv("RSI_DIP_MAX_CONCURRENT", raising=False)
+    assert dip.MAX_CONCURRENT == 5
+    assert dip.concurrent_cap() == 5
+    assert dip.sleeve_admission("LINK", {"AAVE", "BTC", "INJ", "LTC"}) == (True, "ok")
     ok, why = dip.sleeve_admission("AAVE", {"AAVE"})
     assert ok is False and why == "already_open"
-    ok, why = dip.sleeve_admission("LINK", {"AAVE", "BTC", "INJ"})
+    full = {"AAVE", "BTC", "INJ", "LTC", "XMR"}
+    ok, why = dip.sleeve_admission("LINK", full)
     assert ok is False and why == "sleeve_cap"
+    monkeypatch.setenv("RSI_DIP_MAX_CONCURRENT", "2")
+    assert dip.concurrent_cap() == 2
+    ok, why = dip.sleeve_admission("LINK", {"AAVE", "BTC"})
+    assert ok is False and why == "sleeve_cap"
+    monkeypatch.setenv("RSI_DIP_MAX_CONCURRENT", "0")
+    assert dip.concurrent_cap() == 5
+    monkeypatch.setenv("RSI_DIP_MAX_CONCURRENT", "99")
+    assert dip.concurrent_cap() == 10
 
 
 # ── allowlist minus hard ban ─────────────────────────────────────────────────
@@ -256,7 +269,7 @@ def test_paper_open_journals_and_respects_stop_cap_and_ban(monkeypatch, tmp_path
     assert "ETH" not in e.positions
     assert "DOGE" not in e.positions
     assert called["ab"] == 0
-    assert len([p for p in e.positions.values() if dip.is_sleeve_position(p)]) <= 3
+    assert len([p for p in e.positions.values() if dip.is_sleeve_position(p)]) <= 5
     for coin, pos in e.positions.items():
         assert pos.strategy == "rsi_dip_v1"
         assert pos.side == "long"
@@ -278,20 +291,19 @@ def test_paper_open_journals_and_respects_stop_cap_and_ban(monkeypatch, tmp_path
     # Predator promote gate does not count the sleeve opens (or, later, its closes).
     assert get_paper_metrics()["closed_trades"] == 0
 
-    # Cap: a third and fourth name must not push the sleeve past 3.
-    # Seed the book to 3 sleeve positions and show LINK is refused.
+    # Cap: a sixth name must not push the sleeve past 5.
     e.positions.clear()
-    for coin in ("AAVE", "BTC", "INJ"):
+    for coin in ("AAVE", "BTC", "INJ", "LTC", "XMR"):
         e.positions[coin] = hx.HLPosition(
             coin=coin, side="long", entry_price=100, size=1, size_usd=50,
             leverage=3, stop_loss_price=90, strategy=dip.STRATEGY,
             regime_ctx={"strategy": dip.STRATEGY},
         )
     scanner.candles["LINK"] = _candles(_decline())
-    monkeypatch.setenv("HL_PERPS_ALLOWLIST", "AAVE,BTC,INJ,LINK")
+    monkeypatch.setenv("HL_PERPS_ALLOWLIST", "AAVE,BTC,INJ,LTC,XMR,LINK")
     assert dip.run_sleeve(scanner) == [] or "LINK" not in e.positions
     assert "LINK" not in e.positions
-    assert len(e.positions) == 3
+    assert len(e.positions) == 5
 
 
 def test_rsi_exit_and_time_exit_and_stop_journal(monkeypatch, tmp_path):
@@ -353,7 +365,7 @@ def test_frozen_constants_and_three_file_rule():
     assert (dip.RSI_PERIOD, dip.RSI_ENTRY, dip.RSI_EXIT) == (14, 20.0, 50.0)
     assert dip.MAX_HOLD_HOURS == 12
     assert dip.ATR_MULT == 3
-    assert dip.MAX_CONCURRENT == 3
+    assert dip.MAX_CONCURRENT == 5
     assert dip.TIMEFRAME == "1h"
     src = (_REPO / "core" / "rsi_dip_v1.py").read_text()
     assert 'os.getenv(FLAG, "false")' in src
@@ -363,6 +375,9 @@ def test_frozen_constants_and_three_file_rule():
     ci = (_REPO / ".github" / "workflows" / "ci.yml").read_text()
     assert "RSI_DIP_V1_ENABLED=true" in env
     assert "s/^RSI_DIP_V1_ENABLED=.*/RSI_DIP_V1_ENABLED=true/" in ci
+    assert 'os.getenv("RSI_DIP_MAX_CONCURRENT", "5")' in src
+    assert "RSI_DIP_MAX_CONCURRENT=5" in env
+    assert "s/^RSI_DIP_MAX_CONCURRENT=.*/RSI_DIP_MAX_CONCURRENT=5/" in ci
     # Deploy sed matches .env.example, same as the other paper flags.
     assert "MODE=live" not in ci
     assert "PAPER_MODE_LOCKED=false" not in ci
@@ -567,3 +582,66 @@ def test_sleeve_opens_are_saved_after_the_pass(monkeypatch):
     scanner._save_state = _save
     scanner._run_rsi_dip_sleeve(allow_entries=True)
     assert seen == {"opens": 3, "n": 0}
+
+
+def test_five_opens_fit_and_shared_caps_still_bind(monkeypatch, tmp_path):
+    """Sleeve cap 5. Account slots and exposure allow it. Daily loss still blocks."""
+    monkeypatch.setenv("RSI_DIP_V1_ENABLED", "true")
+    monkeypatch.delenv("RSI_DIP_MAX_CONCURRENT", raising=False)
+    names = ["AAVE", "BTC", "INJ", "LTC", "XMR", "LINK"]
+    monkeypatch.setenv("HL_PERPS_ALLOWLIST", ",".join(names))
+    monkeypatch.setenv("HL_PERPS_HARD_BAN_COINS", "ETH")
+    e = _exec(monkeypatch, tmp_path, paper=True)
+    # Goal engine says 3 (bank_it). The sleeve must not inherit that shrink.
+    scanner = _Scan(e, {coin: _candles(_decline()) for coin in names})
+    assert scanner._goal_frequency_params()["max_positions"] == 3
+    opened = dip.run_sleeve(scanner)
+    assert len(opened) == 5
+    assert len(e.positions) == 5
+    assert "LINK" not in e.positions or len(e.positions) == 5
+    assert set(e.positions) <= set(names)
+    e._exchange.market_open.assert_not_called()
+
+    # Shared position cap of 4 would refuse the fifth. That is why it is 5.
+    e.positions.clear()
+    e.max_positions = 4
+    scanner.opens_today = 0
+    opened = dip.run_sleeve(scanner)
+    assert len(e.positions) == 4
+
+    # Exposure: four $300 notionals plus a full $350 sleeve size exceeds $1400
+    # and fits in $1750. Daily-loss breaker still refuses a new entry.
+    e.positions.clear()
+    e.max_positions = 5
+    e.opens_reset = 0
+    for coin in ("AAVE", "BTC", "INJ", "LTC"):
+        e.positions[coin] = hx.HLPosition(
+            coin=coin, side="long", entry_price=100, size=1, size_usd=100,
+            leverage=3, stop_loss_price=90, strategy=dip.STRATEGY,
+            regime_ctx={"strategy": dip.STRATEGY},
+        )
+    e.max_total_exposure = 1400.0
+    blocked = e.open_paper_sleeve(
+        "XMR", size_usd=116.67, leverage=3, atr=1.0, strategy=dip.STRATEGY, rsi=15,
+    )
+    assert blocked is None and "XMR" not in e.positions
+    e.max_total_exposure = 1750.0
+    e.daily_pnl = -80.0
+    e.daily_loss_limit = 80.0
+    halted = e.open_paper_sleeve(
+        "XMR", size_usd=100, leverage=3, atr=1.0, strategy=dip.STRATEGY, rsi=15,
+    )
+    assert halted is None and "XMR" not in e.positions
+    e.daily_pnl = 0.0
+    opened_one = e.open_paper_sleeve(
+        "XMR", size_usd=100, leverage=3, atr=1.0, strategy=dip.STRATEGY, rsi=15,
+    )
+    assert opened_one is not None and opened_one["coin"] == "XMR"
+    assert opened_one["paper"] is True
+    # An open sleeve position is still closed when the pause-equivalent risk
+    # path is the sleeve's own exit, not a new entry.
+    e.get_price = lambda sym: e.positions["XMR"].entry_price * 1.02
+    scanner.candles["XMR"] = _candles(_rally())
+    closed = dip.run_sleeve(scanner)
+    assert "XMR" in closed
+    assert "XMR" not in e.positions

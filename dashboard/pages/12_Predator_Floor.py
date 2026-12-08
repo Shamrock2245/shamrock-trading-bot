@@ -29,6 +29,12 @@ except ImportError:
     def get_predator_state():
         return {}
 
+try:
+    from state import get_rsi_dip_readiness
+except ImportError:
+    def get_rsi_dip_readiness():
+        return {}
+
 st.set_page_config(page_title="Predator Floor | Shamrock", page_icon="\U0001F3AE", layout="wide")
 st.markdown(PREMIUM_CSS, unsafe_allow_html=True)
 render_nav("Predator Floor")
@@ -102,7 +108,8 @@ st.markdown(
     unsafe_allow_html=True,
 )
 c1, c2, c3, c4 = st.columns(4)
-c1.metric("Flag", "ON" if enabled else "OFF")
+paused = bool(pred.get("entries_paused"))
+c1.metric("Flag", "PAUSED" if paused else ("ON" if enabled else "OFF"))
 c2.metric("Last 20 heat", f"${pnl_sum:,.2f}", f"{hits}W / {misses}L")
 c3.metric("Combo", f"{combo} clean hits")
 c4.metric("Open risk slots", f"{len(positions)}")
@@ -124,6 +131,21 @@ if pm:
     pg2.metric("Paper Win Rate", f"{wr_val:.1f}%", f"{'✅ Passed' if wr_val >= 50.0 else 'Under 50%'}")
     pg3.metric("Profit Factor", f"{pf_val:.2f}", f"{'✅ Passed' if pf_val >= 1.30 else 'Under 1.30'}")
     pg4.metric("MFE Capture Rate", f"{mfe_cap:.1f}%" if mfe_cap is not None else "—", "Realized / Peak MFE")
+
+dip = get_rsi_dip_readiness() or {}
+if dip:
+    ready = bool((dip.get("gates") or {}).get("ready"))
+    st.markdown("### RSI dip sleeve readiness (report only — does not promote)")
+    d1, d2, d3, d4, d5 = st.columns(5)
+    d1.metric("Closes", f"{dip.get('closes', 0)} / 50")
+    d2.metric("Win rate", f"{float(dip.get('win_rate') or 0) * 100:.1f}%")
+    d3.metric("Profit factor", f"{float(dip.get('profit_factor') or 0):.2f}")
+    d4.metric("Net", f"${float(dip.get('net_pnl') or 0):+,.2f}")
+    d5.metric("Max drawdown", f"${float(dip.get('max_drawdown') or 0):,.2f}")
+    st.caption(
+        "Bar is the same as Predator (≥50 closes, WR ≥50%, PF ≥1.30). "
+        + ("Ready to discuss. Nothing auto-promotes." if ready else "Not ready. Nothing auto-promotes.")
+    )
 
 # ── Predator Sniper Deny Telemetry ──────────────────────────────────────────
 deny = pred.get("deny_stats") or {}

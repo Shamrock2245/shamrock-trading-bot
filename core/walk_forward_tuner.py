@@ -21,6 +21,7 @@ from core.rsi_dip_v1 import (
     RSI_ENTRY,
     RSI_EXIT,
     atr_path,
+    concurrent_cap,
     cooldown_hours,
     rearm_level,
     rsi_path,
@@ -340,13 +341,17 @@ def simulate_dip(
     *,
     fee: float = TAKER_FEE,
     slip: float = SLIPPAGE,
-    max_concurrent: int = 3,
+    max_concurrent: Optional[int] = None,
 ) -> list[dict]:
     """Long-only RSI dip book. Signal on the closed bar, fill the next open.
 
     Stop is checked before the RSI exit and the time stop. A stop arms the
     cooldown and, when rearm_rsi > 0, waits for RSI to print at or above it.
+    The concurrent cap is the sleeve's live cap (default 5) unless the caller
+    passes one. This is a recommendation simulator; it does not open trades.
     """
+    if max_concurrent is None:
+        max_concurrent = concurrent_cap()
     books = {}
     for coin, raw in (candles_by_coin or {}).items():
         bars = _bars(raw)
@@ -472,7 +477,42 @@ def _span_ms(candles_by_coin: dict) -> tuple[int, int]:
     return min(stamps), max(stamps) + HOUR_MS
 
 
+def _attach_forward_paper(result: dict, forward_paper: Optional[list]) -> dict:
+    """Score the sleeve's real paper closes next to the candle walk-forward.
+
+    Dollar PnL from the journal is not mixed into the candle percent folds.
+    The attachment is evidence for a human. recommend stays a recommendation
+    and applied stays false.
+    """
+    from core.rsi_dip_readiness import metrics_from_closes
+
+    result["forward_paper"] = metrics_from_closes(list(forward_paper or []))
+    result["evaluation_sources"] = ["recorded_candles", "forward_paper_trades"]
+    result["applied"] = False
+    result["changes_applied"] = False
+    return result
+
+
 def tune_rsi_dip(
+    candles_by_coin: dict,
+    *,
+    grid: Optional[list[DipParams]] = None,
+    current: Optional[DipParams] = None,
+    guards: Optional[dict] = None,
+    simulate: Optional[Callable] = None,
+    forward_paper: Optional[list] = None,
+) -> dict:
+    result = _tune_rsi_dip_candles(
+        candles_by_coin,
+        grid=grid,
+        current=current,
+        guards=guards,
+        simulate=simulate,
+    )
+    return _attach_forward_paper(result, forward_paper)
+
+
+def _tune_rsi_dip_candles(
     candles_by_coin: dict,
     *,
     grid: Optional[list[DipParams]] = None,

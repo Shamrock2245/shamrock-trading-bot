@@ -28,8 +28,11 @@ Split method: deterministic hash randomisation, not alternation.
 
 Scope: paper only. ab_enabled() is False unless the global mode is paper, so
 live order placement, live stops and live timeouts are untouched.
+The paper host has ended assignment: PAPER_EXIT_AB_ENABLED defaults off, so
+new opens are not tagged. Positions already tagged atr2x_8h still use the
+8h loss timeout via winning_config_for (that path does not read the flag).
 Settings (Three-File Rule: code default, .env.example, CI sed):
-  PAPER_EXIT_AB_ENABLED (true), PAPER_EXIT_AB_ATR_MULT (2.0),
+  PAPER_EXIT_AB_ENABLED (false), PAPER_EXIT_AB_ATR_MULT (2.0),
   PAPER_EXIT_AB_ATR_TIMEOUT_HOURS (8.0), PAPER_EXIT_AB_SALT (predator-ab-v1).
 """
 from __future__ import annotations
@@ -66,7 +69,7 @@ def _env_float(name: str, default: float, lo: float, hi: float) -> float:
 def ab_enabled() -> bool:
     if not _paper_mode_active():
         return False
-    return os.getenv("PAPER_EXIT_AB_ENABLED", "true").strip().lower() in ("1", "true", "yes", "on")
+    return os.getenv("PAPER_EXIT_AB_ENABLED", "false").strip().lower() in ("1", "true", "yes", "on")
 
 
 def atr_mult() -> float:

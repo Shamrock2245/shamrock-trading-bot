@@ -435,3 +435,82 @@ def test_tune_rsi_on_no_candles_does_not_recommend():
     assert rec["recommend"] is False
     assert rec["reason"] == "no_candle_data"
     assert rec["applied"] is False
+    assert rec["forward_paper"]["closes"] == 0
+    assert rec["evaluation_sources"] == ["recorded_candles", "forward_paper_trades"]
+
+
+def test_tuner_uses_forward_paper_trades_and_candles_without_applying(tmp_path, monkeypatch):
+    """Candle files and the sleeve journal are both scored. Nothing is applied."""
+    from backtest.hl_data import write_cache
+
+    start = 1_700_000_000_000
+    bars = []
+    for i in range(48):
+        px = 100.0 + (i % 5)
+        bars.append({
+            "t": start + i * 3_600_000,
+            "T": start + (i + 1) * 3_600_000 - 1,
+            "o": px, "h": px + 1, "l": px - 1, "c": px, "v": 1, "n": 1,
+        })
+    root = tmp_path / "candles"
+    write_cache("BTC", "1h", bars, root)
+    trades = tmp_path / "trades.json"
+    trades.write_text(json.dumps([
+        {"chain": "hyperliquid", "is_paper": True, "action": "SELL", "strategy": "rsi_dip_v1",
+         "pnl_usd": 10.0, "timestamp": "2026-11-01T00:00:00+00:00"},
+        {"chain": "hyperliquid", "is_paper": True, "action": "SELL", "strategy": "rsi_dip_v1",
+         "pnl_usd": -4.0, "timestamp": "2026-11-01T01:00:00+00:00"},
+        {"chain": "hyperliquid", "is_paper": True, "action": "SELL", "strategy": "rsi_dip_v1",
+         "pnl_usd": 6.0, "timestamp": "2026-11-01T02:00:00+00:00"},
+        {"chain": "hyperliquid", "is_paper": True, "action": "SELL", "strategy": "predator_v1",
+         "pnl_usd": -50.0, "timestamp": "2026-11-01T03:00:00+00:00"},
+        {"chain": "hyperliquid", "is_paper": True, "action": "BUY", "strategy": "rsi_dip_v1",
+         "pnl_usd": 99.0, "timestamp": "2026-11-01T04:00:00+00:00"},
+    ]))
+    monkeypatch.setenv("TRADES_FILE", str(trades))
+    monkeypatch.setenv("WALK_FORWARD_TUNER_PREDATOR_REPLAY", "false")
+    out = tmp_path / "tuner_recommendation.json"
+    report = run_once(root, out)
+    rsi = report["strategies"]["rsi_dip_v1"]
+    paper = rsi["forward_paper"]
+    assert report["coins"] == ["BTC"]
+    assert paper["closes"] == 3
+    assert paper["win_rate"] == pytest.approx(0.667, abs=0.001)
+    assert paper["profit_factor"] == pytest.approx(4.0, abs=0.01)
+    assert paper["net_pnl"] == pytest.approx(12.0, abs=0.01)
+    assert paper["max_drawdown"] == pytest.approx(4.0, abs=0.01)
+    assert paper["gates"]["ready"] is False
+    assert rsi["recommend"] is False
+    assert rsi["applied"] is False
+    assert report["applied"] is False
+    assert report["changes_applied"] is False
+    saved = json.loads(out.read_text())
+    assert saved["applied"] is False
+    assert saved["strategies"]["rsi_dip_v1"]["forward_paper"]["closes"] == 3
+    assert "paper_to_live_promoter" not in (_REPO / "scripts" / "walk_forward_tuner.py").read_text()
+    assert "paper_to_live_promoter" not in (_REPO / "core" / "walk_forward_tuner.py").read_text()
+
+
+def test_candle_simulator_uses_the_sleeve_concurrent_cap(monkeypatch):
+    from core.walk_forward_tuner import simulate_dip
+
+    monkeypatch.delenv("RSI_DIP_MAX_CONCURRENT", raising=False)
+    start = 1_700_000_000_000
+    # A long decline so several names signal together and stay open.
+    candles = {}
+    for coin in ("BTC", "AAVE", "INJ", "LTC", "XMR", "LINK"):
+        rows = []
+        px = 100.0
+        for i in range(40):
+            px = max(20.0, px - 1.5)
+            rows.append({
+                "t": start + i * 3_600_000,
+                "o": px, "h": px + 0.2, "l": px - 0.2, "c": px,
+            })
+        candles[coin] = rows
+    params = DipParams(rsi_entry=30, rsi_exit=80, atr_mult=4, max_hold_hours=12,
+                       cooldown_hours=0, rearm_rsi=0)
+    wide = simulate_dip(candles, params, max_concurrent=5)
+    tight = simulate_dip(candles, params, max_concurrent=2)
+    assert wide and tight
+    assert len(wide) > len(tight)

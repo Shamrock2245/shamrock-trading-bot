@@ -1774,7 +1774,10 @@ class HyperliquidExecutor:
             margin = min(margin, max_pos_usd)
         max_notional = float(getattr(self, "max_notional_usd", 0) or 0)
         if max_notional > 0 and margin * lev > max_notional:
-            margin = round(max_notional / lev, 2)
+            # Floor cents so margin × leverage stays inside the notional cap.
+            # round(350/3, 2) is 116.67 and 116.67×3 is 350.01, which stacked
+            # five times no longer fits a 5 × 350 exposure cap.
+            margin = int((max_notional / lev) * 100) / 100.0
         try:
             bal = self.get_balance()
         except Exception:
