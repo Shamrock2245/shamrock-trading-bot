@@ -1738,7 +1738,13 @@ class HyperliquidExecutor:
             logger.error(f"[RSI-DIP] {sym} refused — not paper; no order sent")
             return None
         try:
-            from core.rsi_dip_v1 import ATR_MULT, STRATEGY, atr_stop_price, paper_mode_active
+            from core.rsi_dip_v1 import (
+                ATR_MULT,
+                STRATEGY,
+                adverse_entry_price,
+                atr_stop_price,
+                paper_mode_active,
+            )
         except Exception as exc:
             logger.error(f"[RSI-DIP] {sym} refused — sleeve unavailable ({exc}); no order sent")
             return None
@@ -1750,6 +1756,8 @@ class HyperliquidExecutor:
         if not fill or fill <= 0:
             logger.info(f"[RSI-DIP] {sym} no mid — skip")
             return None
+        # Adverse entry slippage. The stop is 3×ATR under this fill, not the mid.
+        fill = adverse_entry_price(fill)
         stop = atr_stop_price(fill, atr, ATR_MULT)
         if stop is None:
             logger.info(f"[RSI-DIP] {sym} invalid ATR stop — skip")
@@ -2022,21 +2030,34 @@ class HyperliquidExecutor:
                 remain = 0.0
 
             if not partial:
-                pnl = self._calc_pnl(pos, float(close_price))
-                self.daily_pnl += pnl
+                close_px = float(close_price)
+                pnl = self._calc_pnl(pos, close_px)
                 _sleeve_close = False
+                _cost_extra: dict = {}
                 try:
                     from core.rsi_dip_v1 import is_sleeve_position as _is_sleeve_pos
+                    from core.rsi_dip_v1 import sleeve_close_costs
                     _sleeve_close = _is_sleeve_pos(pos)
-                except Exception:
-                    _sleeve_close = False
+                    if _sleeve_close:
+                        # Fees both sides, and funding when the public history
+                        # answered. Predator paper closes stay on the gross price.
+                        _costs = sleeve_close_costs(pos, close_px)
+                        pnl = float(_costs["net_usd"])
+                        _cost_extra = dict(_costs.get("journal") or {})
+                except Exception as exc:
+                    logger.warning(f"[RSI-DIP] {sym} paper costs failed, using price PnL: {exc}")
+                    _cost_extra = {}
+                self.daily_pnl += pnl
                 # Sleeve PnL stays on the executor circuit breaker. It does not
                 # feed the daily-goal mode switch or Predator autoban / hot streak.
                 if not _sleeve_close:
                     self._feed_daily_goal(pnl, source="paper_hl_perps")
                 entry_px = pos.entry_price
                 pnl_pct = None
-                if entry_px and close_price:
+                if _cost_extra:
+                    pnl_pct = (pnl / (float(pos.size_usd or 0) * float(pos.leverage or 1)) * 100.0
+                               if pos.size_usd and pos.leverage else None)
+                elif entry_px and close_price:
                     if pos.side == "long":
                         pnl_pct = (float(close_price) - entry_px) / entry_px * 100
                     else:
@@ -2067,7 +2088,7 @@ class HyperliquidExecutor:
                     mfe_pct=_mfe,
                     mae_pct=_mae,
                     exit_reason=exit_reason or "manual_or_monitor",
-                    extra=self._ab_tag(pos),
+                    extra={**(self._ab_tag(pos) or {}), **_cost_extra} or None,
                 )
                 # Autoban scores the whole position: remainder + any TP1 partial $.
                 # rsi_dip_v1 closes stay out of that book so a sleeve loss cannot
@@ -2835,6 +2856,7 @@ class HyperliquidExecutor:
             sl = float(pos.stop_loss_price) if pos.stop_loss_price else None
             tp = float(pos.take_profit_price) if pos.take_profit_price else None
             try:
+                from core.rsi_dip_v1 import SLIPPAGE_PER_SIDE as _RSI_SLIP
                 from core.rsi_dip_v1 import STRATEGY as _RSI_DIP
                 from core.rsi_dip_v1 import is_sleeve_position as _is_sleeve_pos
                 _sleeve = _is_sleeve_pos(pos)
@@ -2847,7 +2869,8 @@ class HyperliquidExecutor:
             except Exception:
                 _sleeve = False
                 _rsi_dip = False
-        slip = paper_trigger_slippage_frac()
+        # Sleeve uses the frozen 5 bps. Predator keeps PAPER_TRIGGER_SLIPPAGE_BPS.
+        slip = _RSI_SLIP if _rsi_dip else paper_trigger_slippage_frac()
         fill = None
         reason = None
         if side == "long":

@@ -146,6 +146,16 @@ if dip:
         "Bar is the same as Predator (≥50 closes, WR ≥50%, PF ≥1.30). "
         + ("Ready to discuss. Nothing auto-promotes." if ready else "Not ready. Nothing auto-promotes.")
     )
+    conf = dip.get("confidence") or {}
+    if conf:
+        oos = conf.get("backtest_oos") or {}
+        st.caption(
+            "Confidence only: "
+            f"expectancy {conf.get('expectancy_per_trade')} / trade · "
+            f"bootstrap PF p5 {conf.get('bootstrap_pf_p5')} · "
+            f"avg hold {conf.get('avg_hold_hours')}h · "
+            f"backtest OOS PF {oos.get('profit_factor')}. Does not promote."
+        )
 
 # ── Predator Sniper Deny Telemetry ──────────────────────────────────────────
 deny = pred.get("deny_stats") or {}

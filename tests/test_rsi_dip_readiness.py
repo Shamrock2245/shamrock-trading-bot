@@ -9,8 +9,10 @@ from core.rsi_dip_readiness import (
     MIN_CLOSES,
     MIN_PROFIT_FACTOR,
     MIN_WIN_RATE,
+    bootstrap_pf_p5,
     build_report,
     is_sleeve_close,
+    load_backtest_oos,
     max_drawdown,
     metrics_from_closes,
     publish,
@@ -107,6 +109,49 @@ def test_publish_writes_a_report_and_does_not_promote(monkeypatch, tmp_path):
     assert saved["gates"]["ready"] is False
     assert report["gates"]["ready"] is False
     assert not (tmp_path / "live_mode_override.json").exists()
+
+
+def test_confidence_fields_do_not_move_the_ready_gate(monkeypatch, tmp_path):
+    monkeypatch.setenv("RSI_DIP_BACKTEST_FILE", str(tmp_path / "missing.json"))
+    rows = [
+        _close(2.0, entry_time="2026-11-01T00:00:00+00:00", timestamp="2026-11-01T04:00:00+00:00"),
+        _close(-1.0, entry_time="2026-11-01T05:00:00+00:00", timestamp="2026-11-01T08:00:00+00:00"),
+    ]
+    report = build_report(rows)
+    conf = report["confidence"]
+    assert conf["expectancy_per_trade"] == pytest.approx(0.5)
+    assert conf["max_drawdown"] == report["max_drawdown"]
+    assert conf["avg_hold_hours"] == pytest.approx(3.5)
+    assert conf["bootstrap_pf_p5"] is not None
+    assert conf["bootstrap_pf_p5"] <= report["profit_factor"]
+    assert conf["backtest_oos"] is None
+    assert report["gates"]["ready"] is False
+    assert report["gates"]["min_trades"] == 50
+    assert report["gates"]["min_pf"] == 1.30
+    bt = tmp_path / "bt.json"
+    bt.write_text(json.dumps({
+        "oos": {"trades": 10, "profit_factor": 0.8, "expectancy_usd": -1.5, "fills": [1, 2, 3]},
+        "edge_note": "The out-of-sample edge does not hold after taker fees, slippage, and funding.",
+        "applied": False,
+    }))
+    monkeypatch.setenv("RSI_DIP_BACKTEST_FILE", str(bt))
+    loaded = load_backtest_oos()
+    assert loaded["trades"] == 10
+    assert loaded["profit_factor"] == 0.8
+    assert loaded["applied"] is False
+    assert "fills" not in loaded
+    again = build_report(rows)
+    assert again["gates"] == report["gates"]
+    assert again["confidence"]["backtest_oos"]["profit_factor"] == 0.8
+
+
+def test_bootstrap_p5_is_a_low_resample_of_profit_factor():
+    assert bootstrap_pf_p5([]) is None
+    assert bootstrap_pf_p5([1.0]) is None
+    # 3 wins of 1 and 1 loss of 2 → point PF 1.5. Resamples can be worse.
+    p5 = bootstrap_pf_p5([1.0, 1.0, 1.0, -2.0], n=400, seed=7)
+    assert p5 is not None
+    assert p5 < 1.5
 
 
 def test_readiness_module_does_not_touch_the_promoter_or_mode():

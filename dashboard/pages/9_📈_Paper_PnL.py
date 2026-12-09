@@ -84,6 +84,20 @@ if _dip:
     _c5.metric("Max drawdown", f"${float(_dip.get('max_drawdown') or 0):,.2f}")
     _c6.metric("Ready", "YES" if _ready else "NO")
     st.caption("Same bar as the promote gate (≥50 closes, WR ≥50%, PF ≥1.30). This panel does not flip live.")
+    _conf = _dip.get("confidence") or {}
+    if _conf:
+        _oos = _conf.get("backtest_oos") or {}
+        _exp = _conf.get("expectancy_per_trade")
+        _p5 = _conf.get("bootstrap_pf_p5")
+        _hold = _conf.get("avg_hold_hours")
+        _oos_pf = _oos.get("profit_factor")
+        st.caption(
+            "Confidence (does not change Ready): "
+            f"expectancy {_exp if _exp is None else f'${float(_exp):+.2f}'}/trade · "
+            f"bootstrap PF p5 {_p5 if _p5 is None else f'{float(_p5):.2f}'} · "
+            f"avg hold {_hold if _hold is None else f'{float(_hold):.1f}h'} · "
+            f"backtest OOS PF {_oos_pf if _oos_pf is None else f'{float(_oos_pf):.2f}'}"
+        )
 
 # ── Load Data ────────────────────────────────────────────────────────────────
 _BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
