@@ -18,6 +18,13 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+# urllib3 logs the request URL, query string included, when a retry fires.
+try:
+    from core.log_redact import install as _install_log_redact
+    _install_log_redact()
+except Exception:
+    pass
+
 _session: requests.Session | None = None
 
 _MORALIS_HOST_MARKERS = (

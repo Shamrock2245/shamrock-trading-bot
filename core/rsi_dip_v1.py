@@ -5,12 +5,15 @@ docs/backtest/ALT_STRATEGY_RESEARCH_2026-11-03.md. The research parameters
 stay code constants (the walk-forward tuner may recommend new ones; it does
 not apply them):
 
-  * 1h candles, signal on the last *closed* bar, fill at the paper mid
+  * 1h candles, signal on the last *closed* bar
   * long when RSI(14) <= 20 (Wilder / pandas ewm alpha=1/14, same as the study)
   * exit when RSI(14) >= 50, or after 12 hours, whichever comes first
   * stop = entry − 3 × ATR(14); checked before the RSI and time exits
   * at most RSI_DIP_MAX_CONCURRENT open positions in this sleeve (default 5)
-  * universe = Predator allowlist minus the hard-ban list
+  * universe = Predator allowlist minus the hard-ban list, unless
+    RSI_DIP_UNIVERSE names a replacement list (hard ban still applies)
+  * paper fills pay the Hyperliquid taker fee both sides, 5 bps adverse
+    slippage both sides, and hourly funding when the public history is available
 
 A stop-out is different from an RSI or time exit: that coin stays blocked
 until RSI_DIP_STOP_COOLDOWN_HOURS has passed and a later closed bar has
@@ -53,6 +56,13 @@ MAX_CONCURRENT = 5
 TIMEFRAME = "1h"
 CANDLE_LOOKBACK_HOURS = 120
 MIN_MARGIN_USD = 10.0
+
+# Paper accounting and the full-history backtest share these. They are the
+# Hyperliquid base-tier taker (4.5 bps/side) and 5 bps adverse slippage per
+# side. Funding is the hourly rate (a long pays when the rate is positive).
+# Not a live-stop parameter and not read from the environment.
+TAKER_FEE_PER_SIDE = 0.00045
+SLIPPAGE_PER_SIDE = 0.0005
 
 EXIT_STOP = "stop"
 EXIT_RSI = "rsi_revert"
@@ -123,6 +133,38 @@ def _save_stop_state(state: dict) -> None:
         logger.debug(f"[RSI-DIP] cooldown state write failed: {exc}")
 
 
+def stop_block_reason_pure(
+    rec: Optional[dict],
+    now_ts_v: float,
+    *,
+    cool_h: float,
+    rearm: float,
+) -> Optional[str]:
+    """Why one stop record is still blocked. None when it has cleared.
+
+    Pure: no disk. The file-backed stop_block_reason and the backtest both
+    use this so the clock and the re-arm gate cannot drift apart.
+    """
+    if not rec:
+        return None
+    elapsed_h = (float(now_ts_v) - float(rec.get("stopped_at") or 0)) / 3600.0
+    if cool_h > 0 and elapsed_h < cool_h:
+        return "stop_cooldown"
+    if rearm > 0 and not rec.get("rearmed"):
+        return "stop_rearm"
+    return None
+
+
+def rsi_rearmed(rsi: Optional[float], level: float) -> bool:
+    """True when this closed-bar RSI clears the post-stop re-arm level."""
+    if level <= 0 or rsi is None:
+        return False
+    try:
+        return float(rsi) >= level
+    except (TypeError, ValueError):
+        return False
+
+
 def note_stop_out(coin: str, now: Optional[float] = None) -> None:
     """Remember a stop. RSI and time exits do not call this."""
     name = (coin or "").strip().upper()
@@ -153,7 +195,7 @@ def refresh_stop_rearm(coin: str, bars: list[tuple]) -> None:
         if float(bar[1]) / 1000.0 <= stopped:
             continue
         rsi = path[i] if i < len(path) else None
-        if rsi is not None and float(rsi) >= level:
+        if rsi_rearmed(rsi, level):
             rec["rearmed"] = True
             state[name] = rec
             _save_stop_state(state)
@@ -168,12 +210,11 @@ def stop_block_reason(coin: str, now: Optional[float] = None) -> Optional[str]:
     if not rec:
         return None
     now_v = float(now if now is not None else now_ts())
-    elapsed_h = (now_v - float(rec.get("stopped_at") or 0)) / 3600.0
-    cool = cooldown_hours()
-    if cool > 0 and elapsed_h < cool:
-        return "stop_cooldown"
-    if rearm_level() > 0 and not rec.get("rearmed"):
-        return "stop_rearm"
+    blocked = stop_block_reason_pure(
+        rec, now_v, cool_h=cooldown_hours(), rearm=rearm_level(),
+    )
+    if blocked:
+        return blocked
     state.pop(name, None)
     _save_stop_state(state)
     return None
@@ -360,6 +401,136 @@ def exit_reason(
     return None
 
 
+def adverse_entry_price(mid: float) -> float:
+    """Long entry: pay above the mid by SLIPPAGE_PER_SIDE."""
+    return float(mid) * (1.0 + SLIPPAGE_PER_SIDE)
+
+
+def adverse_exit_price(price: float) -> float:
+    """Long exit: sell below the reference price by SLIPPAGE_PER_SIDE."""
+    return float(price) * (1.0 - SLIPPAGE_PER_SIDE)
+
+
+def funding_between(rates: list[tuple[int, float]], start_ms: int, end_ms: int) -> float:
+    """Sum of hourly funding rates with start_ms < time <= end_ms.
+
+    A positive sum is what a long pays. Rates must be sorted by time; an
+    unsorted list is sorted here.
+    """
+    if not rates or end_ms <= start_ms:
+        return 0.0
+    ordered = sorted((int(ts), float(rate)) for ts, rate in rates)
+    import bisect
+    times = [ts for ts, _rate in ordered]
+    i = bisect.bisect_right(times, int(start_ms))
+    j = bisect.bisect_right(times, int(end_ms))
+    return sum(rate for _ts, rate in ordered[i:j])
+
+
+def net_pnl_usd(entry: float, close: float, notional: float, funding_sum: float) -> dict:
+    """Long PnL after both taker fees and funding. Slippage is already in the prices.
+
+    price move is (close - entry) / entry. Fees are 2 × TAKER_FEE_PER_SIDE of
+    entry notional (the research convention). Funding is the summed hourly
+    rate, also on entry notional. Positive funding reduces a long.
+    """
+    entry_f = float(entry)
+    close_f = float(close)
+    notional_f = float(notional)
+    price_ret = ((close_f - entry_f) / entry_f) if entry_f else 0.0
+    fee_ret = 2.0 * TAKER_FEE_PER_SIDE
+    net_ret = price_ret - fee_ret - float(funding_sum or 0.0)
+    return {
+        "price_ret": price_ret,
+        "net_ret": net_ret,
+        "price_usd": price_ret * notional_f,
+        "fee_usd": fee_ret * notional_f,
+        "funding_usd": float(funding_sum or 0.0) * notional_f,
+        "net_usd": net_ret * notional_f,
+        "net_pct": net_ret * 100.0,
+    }
+
+
+def fetch_funding_rates(
+    coin: str,
+    start_ms: int,
+    end_ms: int,
+) -> Optional[list[tuple[int, float]]]:
+    """Hourly (time_ms, rate) from the public info API, or None if unknown.
+
+    RSI_DIP_PAPER_FUNDING=false skips the lookup. One request, short timeout:
+    a sleeve hold is at most 12 hours, which fits in a single fundingHistory
+    page. None means the rate was not known — callers must not pretend the
+    funding cost was zero without saying so.
+    """
+    flag = os.getenv("RSI_DIP_PAPER_FUNDING", "true").strip().lower()
+    if flag in ("0", "false", "no", "off"):
+        return None
+    name = (coin or "").strip()
+    if not name or end_ms <= start_ms:
+        return []
+    import json
+    import urllib.request
+    payload = json.dumps({
+        "type": "fundingHistory",
+        "coin": name,
+        "startTime": int(start_ms),
+        "endTime": int(end_ms),
+    }).encode()
+    req = urllib.request.Request(
+        "https://api.hyperliquid.xyz/info",
+        payload,
+        {"Content-Type": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = json.loads(resp.read().decode() or "[]")
+    except Exception as exc:
+        logger.warning(f"[RSI-DIP] funding history unavailable for {name}: {exc}")
+        return None
+    out: list[tuple[int, float]] = []
+    for row in raw or []:
+        if not isinstance(row, dict):
+            continue
+        try:
+            out.append((int(row["time"]), float(row["fundingRate"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+    out.sort()
+    return out
+
+
+def sleeve_close_costs(pos, close_price: float, *, now_ms: Optional[int] = None) -> dict:
+    """Net paper PnL for one rsi_dip_v1 long close. Long-only formula.
+
+    Fees always come off. Funding comes off when fetch_funding_rates returns
+    a list (including an empty list, which means no prints in the window).
+    A None fetch leaves funding_applied false and does not invent a rate.
+    """
+    entry = float(getattr(pos, "entry_price", 0) or 0)
+    notional = float(getattr(pos, "size_usd", 0) or 0) * float(getattr(pos, "leverage", 1) or 1)
+    exit_ms = int(now_ms if now_ms is not None else time.time() * 1000)
+    opened = getattr(pos, "opened_at", None)
+    entry_ms = exit_ms
+    if opened is not None:
+        if getattr(opened, "tzinfo", None) is None:
+            opened = opened.replace(tzinfo=timezone.utc)
+        entry_ms = int(opened.timestamp() * 1000)
+    rates = fetch_funding_rates(str(getattr(pos, "coin", "") or ""), entry_ms, exit_ms)
+    applied = rates is not None
+    fund = funding_between(rates, entry_ms, exit_ms) if applied else 0.0
+    net = net_pnl_usd(entry, float(close_price), notional, fund)
+    net["journal"] = {
+        "price_pnl_usd": round(net["price_usd"], 6),
+        "fee_usd": round(net["fee_usd"], 6),
+        "funding_usd": round(net["funding_usd"], 6) if applied else None,
+        "funding_applied": applied,
+        "taker_fee_per_side": TAKER_FEE_PER_SIDE,
+        "slippage_per_side": SLIPPAGE_PER_SIDE,
+    }
+    return net
+
+
 def hours_held(opened_at: Optional[datetime], now: Optional[datetime] = None) -> Optional[float]:
     if opened_at is None:
         return None
@@ -381,6 +552,21 @@ def in_universe(coin: str, allow: set[str], ban: set[str]) -> bool:
     return True
 
 
+def universe_override() -> Optional[set[str]]:
+    """RSI_DIP_UNIVERSE replacement list. None keeps the allowlist.
+
+    Empty, "allowlist", "default", and "current" are the current behavior
+    (Predator allowlist minus the hard ban). Any other comma list replaces
+    the allowlist. Hard-banned coins are still removed by universe_coins.
+    The backtest recommendation does not write this variable.
+    """
+    raw = os.getenv("RSI_DIP_UNIVERSE", "")
+    text = (raw or "").strip()
+    if not text or text.lower() in ("allowlist", "default", "current"):
+        return None
+    return {part.strip().upper() for part in text.split(",") if part.strip()}
+
+
 def universe_coins(allow: Optional[set[str]] = None, ban: Optional[set[str]] = None) -> list[str]:
     if allow is None or ban is None:
         from core.predator_v1 import allowlist, hard_ban
@@ -388,6 +574,9 @@ def universe_coins(allow: Optional[set[str]] = None, ban: Optional[set[str]] = N
             allow = allowlist()
         if ban is None:
             ban = hard_ban()
+    override = universe_override()
+    if override is not None:
+        return sorted(c for c in override if c and c not in ban)
     return sorted(c for c in allow if in_universe(c, allow, ban))
 
 
@@ -576,14 +765,14 @@ def _manage_exits(scanner, executor) -> list[str]:
         if not reason:
             continue
         fill = None
-        if reason == EXIT_STOP and mark and pos.stop_loss_price:
-            # Same adverse gap fill the paper trigger uses: worse of stop and mark.
-            try:
-                from core.hyperliquid_executor import paper_trigger_slippage_frac
-                slip = paper_trigger_slippage_frac()
-            except Exception:
-                slip = 0.0005
-            fill = min(float(pos.stop_loss_price), float(mark)) * (1.0 - slip)
+        if mark:
+            # 5 bps adverse on every sleeve exit. A stop that gaps fills at the
+            # worse of the stop and the mark, then slippage. RSI and time exits
+            # slip the mark. Fees and funding are applied in the paper close.
+            if reason == EXIT_STOP and pos.stop_loss_price:
+                fill = adverse_exit_price(min(float(pos.stop_loss_price), float(mark)))
+            else:
+                fill = adverse_exit_price(float(mark))
         res = None
         if reason == EXIT_STOP and hasattr(executor, "check_paper_triggers") and mark:
             try:

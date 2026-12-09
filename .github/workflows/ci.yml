@@ -134,6 +134,9 @@ jobs:
               grep -q '^RSI_DIP_MAX_CONCURRENT=' .env && sed -i 's/^RSI_DIP_MAX_CONCURRENT=.*/RSI_DIP_MAX_CONCURRENT=5/' .env || echo 'RSI_DIP_MAX_CONCURRENT=5' >> .env
               grep -q '^RSI_DIP_STOP_COOLDOWN_HOURS=' .env && sed -i 's/^RSI_DIP_STOP_COOLDOWN_HOURS=.*/RSI_DIP_STOP_COOLDOWN_HOURS=6/' .env || echo 'RSI_DIP_STOP_COOLDOWN_HOURS=6' >> .env
               grep -q '^RSI_DIP_STOP_REARM_RSI=' .env && sed -i 's/^RSI_DIP_STOP_REARM_RSI=.*/RSI_DIP_STOP_REARM_RSI=35/' .env || echo 'RSI_DIP_STOP_REARM_RSI=35' >> .env
+              # Empty universe keeps the allowlist. Do not deploy a backtest recommendation.
+              grep -q '^RSI_DIP_UNIVERSE=' .env && sed -i 's/^RSI_DIP_UNIVERSE=.*/RSI_DIP_UNIVERSE=/' .env || echo 'RSI_DIP_UNIVERSE=' >> .env
+              grep -q '^RSI_DIP_PAPER_FUNDING=' .env && sed -i 's/^RSI_DIP_PAPER_FUNDING=.*/RSI_DIP_PAPER_FUNDING=true/' .env || echo 'RSI_DIP_PAPER_FUNDING=true' >> .env
               grep -q '^STRATEGY_TOURNAMENT_ENABLED=' .env && sed -i 's/^STRATEGY_TOURNAMENT_ENABLED=.*/STRATEGY_TOURNAMENT_ENABLED=true/' .env || echo 'STRATEGY_TOURNAMENT_ENABLED=true' >> .env
               grep -q '^STRATEGY_TOURNAMENT_MIN_CLOSES=' .env && sed -i 's/^STRATEGY_TOURNAMENT_MIN_CLOSES=.*/STRATEGY_TOURNAMENT_MIN_CLOSES=20/' .env || echo 'STRATEGY_TOURNAMENT_MIN_CLOSES=20' >> .env
               grep -q '^STRATEGY_TOURNAMENT_PF_FLOOR=' .env && sed -i 's/^STRATEGY_TOURNAMENT_PF_FLOOR=.*/STRATEGY_TOURNAMENT_PF_FLOOR=0.80/' .env || echo 'STRATEGY_TOURNAMENT_PF_FLOOR=0.80' >> .env

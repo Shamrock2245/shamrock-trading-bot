@@ -85,6 +85,8 @@ def _exec(monkeypatch, tmp_path, *, paper=True):
     e.max_notional_usd = 350.0
     e.max_total_exposure = 1750.0
     monkeypatch.setenv("RSI_DIP_READINESS_FILE", str(tmp_path / "rsi_dip_v1_readiness.json"))
+    monkeypatch.setenv("RSI_DIP_PAPER_FUNDING", "false")
+    monkeypatch.delenv("RSI_DIP_UNIVERSE", raising=False)
     e.max_margin_equity_pct = 0.15
     e.stop_loss_pct = 2.5
     e.take_profit_pct = 6.0
@@ -197,7 +199,8 @@ def test_sleeve_position_cap_defaults_to_five(monkeypatch):
 
 # ── allowlist minus hard ban ─────────────────────────────────────────────────
 
-def test_universe_is_allowlist_minus_hard_ban():
+def test_universe_is_allowlist_minus_hard_ban(monkeypatch):
+    monkeypatch.delenv("RSI_DIP_UNIVERSE", raising=False)
     allow = {"AAVE", "ETH", "SOL", "BTC"}
     ban = {"ETH", "SOL", "TRB", "GRASS"}
     assert dip.in_universe("AAVE", allow, ban)
@@ -208,6 +211,18 @@ def test_universe_is_allowlist_minus_hard_ban():
     assert not dip.in_universe("DOGE", allow, ban)
     assert not dip.in_universe("AAVE", set(), ban)
     assert dip.universe_coins(allow, ban) == ["AAVE", "BTC"]
+
+
+def test_universe_override_replaces_the_allowlist_and_keeps_the_ban(monkeypatch):
+    monkeypatch.setenv("RSI_DIP_UNIVERSE", "doge, ETH, aave")
+    assert dip.universe_override() == {"DOGE", "ETH", "AAVE"}
+    # Explicit allowlist is ignored. ETH is hard-banned and stays out.
+    assert dip.universe_coins({"BTC"}, {"ETH"}) == ["AAVE", "DOGE"]
+    monkeypatch.setenv("RSI_DIP_UNIVERSE", "")
+    assert dip.universe_override() is None
+    assert dip.universe_coins({"AAVE", "ETH"}, {"ETH"}) == ["AAVE"]
+    monkeypatch.setenv("RSI_DIP_UNIVERSE", "allowlist")
+    assert dip.universe_override() is None
 
 
 # ── flag off ─────────────────────────────────────────────────────────────────
@@ -361,6 +376,47 @@ def test_rsi_exit_and_time_exit_and_stop_journal(monkeypatch, tmp_path):
     e._exchange.market_open.assert_not_called()
 
 
+def test_paper_sleeve_deducts_fees_slippage_and_funding(monkeypatch, tmp_path):
+    """Gross price PnL was the whole paper result. Fees, exit slip, and funding come off."""
+    monkeypatch.setenv("RSI_DIP_V1_ENABLED", "true")
+    monkeypatch.setenv("HL_PERPS_ALLOWLIST", "AAVE")
+    monkeypatch.setenv("HL_PERPS_HARD_BAN_COINS", "ETH")
+    e = _exec(monkeypatch, tmp_path, paper=True)
+    monkeypatch.setenv("RSI_DIP_PAPER_FUNDING", "true")
+    rate_ts = int(time.time() * 1000) - 3_600_000
+    monkeypatch.setattr(dip, "fetch_funding_rates", lambda *a, **k: [(rate_ts, 0.001)])
+    scanner = _Scan(e, {"AAVE": _candles(_decline())})
+    assert "AAVE" in dip.run_sleeve(scanner)
+    pos = e.positions["AAVE"]
+    assert pos.entry_price == pytest.approx(100.0 * (1.0 + dip.SLIPPAGE_PER_SIDE))
+    assert pos.stop_loss_price == pytest.approx(pos.entry_price - 3 * pos.regime_ctx["atr"])
+    notional = pos.size_usd * pos.leverage
+    pos.opened_at = datetime.now(timezone.utc) - timedelta(hours=13)
+    e.get_price = lambda sym: pos.entry_price
+    dip.run_sleeve(scanner)
+    sell = [r for r in json.loads((tmp_path / "trades.json").read_text()) if r["action"] == "SELL"]
+    assert sell[-1]["exit_reason"] == "time"
+    assert sell[-1]["funding_applied"] is True
+    assert sell[-1]["fee_usd"] == pytest.approx(notional * 2 * dip.TAKER_FEE_PER_SIDE, rel=1e-6)
+    assert sell[-1]["funding_usd"] == pytest.approx(notional * 0.001, rel=1e-6)
+    assert sell[-1]["pnl_usd"] == pytest.approx(
+        sell[-1]["price_pnl_usd"] - sell[-1]["fee_usd"] - sell[-1]["funding_usd"],
+        rel=1e-6,
+    )
+    assert sell[-1]["pnl_usd"] < sell[-1]["price_pnl_usd"] < 0
+    # Predator paper closes stay on the gross price. No fee fields.
+    e.positions["BTC"] = hx.HLPosition(
+        coin="BTC", side="long", entry_price=100, size=1, size_usd=50,
+        leverage=3, stop_loss_price=90,
+    )
+    gross = e._calc_pnl(e.positions["BTC"], 110.0)
+    res = e._paper_close_position("BTC", fill_price=110.0)
+    assert res["pnl"] == pytest.approx(gross)
+    pred = [r for r in json.loads((tmp_path / "trades.json").read_text()) if r["token_symbol"] == "BTC"]
+    assert pred[-1]["action"] == "SELL"
+    assert "fee_usd" not in pred[-1]
+
+
 def test_frozen_constants_and_three_file_rule():
     assert (dip.RSI_PERIOD, dip.RSI_ENTRY, dip.RSI_EXIT) == (14, 20.0, 50.0)
     assert dip.MAX_HOLD_HOURS == 12
@@ -378,6 +434,12 @@ def test_frozen_constants_and_three_file_rule():
     assert 'os.getenv("RSI_DIP_MAX_CONCURRENT", "5")' in src
     assert "RSI_DIP_MAX_CONCURRENT=5" in env
     assert "s/^RSI_DIP_MAX_CONCURRENT=.*/RSI_DIP_MAX_CONCURRENT=5/" in ci
+    assert 'os.getenv("RSI_DIP_UNIVERSE", "")' in src
+    assert "RSI_DIP_UNIVERSE=" in env
+    assert "s/^RSI_DIP_UNIVERSE=.*/RSI_DIP_UNIVERSE=/" in ci
+    assert 'os.getenv("RSI_DIP_PAPER_FUNDING", "true")' in src
+    assert "RSI_DIP_PAPER_FUNDING=true" in env
+    assert "s/^RSI_DIP_PAPER_FUNDING=.*/RSI_DIP_PAPER_FUNDING=true/" in ci
     # Deploy sed matches .env.example, same as the other paper flags.
     assert "MODE=live" not in ci
     assert "PAPER_MODE_LOCKED=false" not in ci

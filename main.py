@@ -23,6 +23,12 @@ from collections import deque
 import json
 import logging
 import os
+
+try:
+    from core.log_redact import install as _install_log_redact
+    _install_log_redact()
+except Exception:
+    pass
 from queue import Empty, Queue
 import signal
 import sys

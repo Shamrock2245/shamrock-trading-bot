@@ -38,6 +38,24 @@ def _post(payload: dict, retries: int = 6, timeout: float = 20.0):
     return None
 
 
+def list_perp_coins() -> list[dict]:
+    """Listed perps from the public meta endpoint. Canonical names are kept.
+
+    Each row is {"name": <api name>, "coin": <uppercase key>}. Delisted names
+    are skipped. The uppercase key is what the sleeve and the hard ban use.
+    """
+    meta = _post({"type": "meta"}) or {}
+    found: dict[str, str] = {}
+    for asset in meta.get("universe") or []:
+        if not isinstance(asset, dict) or asset.get("isDelisted"):
+            continue
+        name = str(asset.get("name") or "").strip()
+        if not name or "/" in name or ".." in name:
+            continue
+        found[name.upper()] = name
+    return [{"coin": coin, "name": name} for coin, name in sorted(found.items())]
+
+
 def normalize_candle(c: dict) -> dict:
     out = {"t": int(c["t"]), "T": int(c.get("T", 0) or 0)}
     for k in ("o", "h", "l", "c", "v"):
