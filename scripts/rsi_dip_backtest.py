@@ -75,6 +75,7 @@ def load_market(cache: Path, *, refresh: bool, max_coins: int | None) -> tuple[d
     start_ms = now_ms - MAX_BARS * HOUR_MS
     candles: dict[str, list] = {}
     funding: dict[str, list] = {}
+    funding_unknown: list[str] = []
     failed: list[str] = []
     cache.mkdir(parents=True, exist_ok=True)
     for i, row in enumerate(listed, start=1):
@@ -111,15 +112,20 @@ def load_market(cache: Path, *, refresh: bool, max_coins: int | None) -> tuple[d
                     rates = cached_f
         except Exception as exc:
             print(f"[rsi-dip-backtest] funding {name} failed: {exc}", flush=True)
-            rates = cached_f
-        funding[coin] = rates or []
+            failed.append(f"FUNDING {name}")
+            rates = cached_f if cached_f else None
+        if rates is None:
+            # No cache and the lookup failed. Do not treat that as zero funding.
+            funding_unknown.append(coin)
+        else:
+            funding[coin] = rates
         if i % 10 == 0 or i == len(listed):
             print(
                 f"[rsi-dip-backtest] {i}/{len(listed)} {name} "
                 f"bars={len(candles.get(coin) or [])} funding={len(funding.get(coin) or [])}",
                 flush=True,
             )
-    return candles, funding, failed
+    return candles, funding, funding_unknown, failed
 
 
 def main() -> int:
@@ -129,7 +135,7 @@ def main() -> int:
     parser.add_argument("--refresh", action="store_true")
     parser.add_argument("--max-coins", type=int, default=None)
     args = parser.parse_args()
-    candles, funding, failed = load_market(
+    candles, funding, funding_unknown, failed = load_market(
         Path(args.cache), refresh=args.refresh, max_coins=args.max_coins,
     )
     from core.predator_v1 import allowlist, hard_ban
@@ -140,6 +146,7 @@ def main() -> int:
         allow=allowlist(),
         notional=NOTIONAL_USD,
         now_ms=int(time.time() * 1000),
+        funding_unknown=set(funding_unknown),
     )
     report["generated_at"] = datetime.now(timezone.utc).isoformat()
     report["fetch_failures"] = failed

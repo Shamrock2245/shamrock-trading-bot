@@ -119,15 +119,34 @@ def _books(candles_by_coin: dict, now_ms: Optional[int]) -> dict:
     return books
 
 
+def bar_close_ms(bar: dict) -> int:
+    """Nominal end of the 1h bar.
+
+    Hyperliquid sets T to t + 1h - 1ms. Holding time uses the hour boundary,
+    so a position opened at a bar open reaches 12.0 hours on the bar that
+    closes that boundary instead of one bar later.
+    """
+    start = int(bar["t"])
+    boundary = start + HOUR_MS
+    try:
+        raw = int(bar.get("T") or 0)
+    except (TypeError, ValueError):
+        raw = 0
+    if raw <= start:
+        return boundary
+    return raw if raw > boundary else boundary
+
+
 def decide_exit(bar: dict, rsi, pos: dict) -> Optional[tuple[str, float, int]]:
     """Live exit_reason, then the fill. Stop uses the bar low as the mark.
 
     A gap through the stop fills at the worse of the stop and the open, and
     the exit time is the open (the position did not see this hour's funding
     settlement). An intrabar stop and an RSI or time exit are marked at the
-    bar close, which is when that hour's funding is settled.
+    hour boundary.
     """
-    held = (int(bar["T"]) - int(pos["entry_ms"])) / HOUR_MS
+    close_ms = bar_close_ms(bar)
+    held = (close_ms - int(pos["entry_ms"])) / HOUR_MS
     reason = exit_reason(
         rsi=rsi,
         held_hours=held,
@@ -140,9 +159,9 @@ def decide_exit(bar: dict, rsi, pos: dict) -> Optional[tuple[str, float, int]]:
         stop = float(pos["stop"])
         raw = min(stop, float(bar["o"]))
         fill = adverse_exit_price(raw)
-        exit_ms = int(bar["t"]) if float(bar["o"]) <= stop else int(bar["T"])
+        exit_ms = int(bar["t"]) if float(bar["o"]) <= stop else close_ms
         return reason, fill, exit_ms
-    return reason, adverse_exit_price(float(bar["c"])), int(bar["T"])
+    return reason, adverse_exit_price(float(bar["c"])), close_ms
 
 
 def _close(coin: str, pos: dict, fill: float, reason: str, exit_ms: int, rates, notional: float) -> dict:
@@ -178,8 +197,11 @@ def simulate(
 ) -> list[dict]:
     """Capped long-only book. Signal on the closed bar, fill the next open.
 
-    Does not call note_stop_out or any other writer. Open positions at the
-    end of the series are not forced out and are not trades.
+    At each open the book only knows the previous close. A stop that gaps
+    through that open frees a slot before new entries. Intrabar stops, RSI
+    exits, and the time stop are known later in the bar, so they do not free
+    a slot for another fill at the same open. Does not call note_stop_out.
+    Open positions at the end of the series are not forced out.
     """
     if cooldown_h is None:
         cooldown_h = cooldown_hours()
@@ -209,64 +231,64 @@ def simulate(
     blocked: dict[str, dict] = {}
     trades: list[dict] = []
 
-    def _exit_open(coin: str, bar: dict, rsi) -> None:
-        pos = positions.get(coin)
-        if pos is None or int(pos["entry_t"]) >= int(bar["t"]):
-            return
-        decided = decide_exit(bar, rsi, pos)
-        if decided is None:
-            return
-        reason, fill, exit_ms = decided
+    def _record_exit(coin: str, pos: dict, reason: str, fill: float, exit_ms: int) -> None:
         trades.append(_close(coin, pos, fill, reason, exit_ms, rates_by_coin.get(coin) or [], notional))
         if reason == EXIT_STOP:
             blocked[coin] = {"stopped_at": exit_ms / 1000.0, "rearmed": False}
         del positions[coin]
 
     for t in times:
-        for coin, book in books.items():
-            i = loc[coin].get(t)
-            if i is None or coin not in positions:
-                continue
-            _exit_open(coin, book["bars"][i], book["rsi"][i])
-
+        # Rearm from the previous close. That print is known at this open.
         if rearm_v > 0:
             for coin, book in books.items():
                 state = blocked.get(coin)
                 if not state or state.get("rearmed") or coin in positions:
                     continue
                 i = loc[coin].get(t)
-                if i is None:
+                if i is None or i < 1:
                     continue
-                bar = book["bars"][i]
-                if bar["T"] / 1000.0 <= float(state.get("stopped_at") or 0):
+                prev = book["bars"][i - 1]
+                if bar_close_ms(prev) / 1000.0 <= float(state.get("stopped_at") or 0):
                     continue
-                if rsi_rearmed(book["rsi"][i], rearm_v):
+                if rsi_rearmed(book["rsi"][i - 1], rearm_v):
                     state["rearmed"] = True
 
-        if len(positions) >= cap:
-            continue
-        pending = []
+        # Stops that gap through this open free the slot before new entries.
         for coin, book in books.items():
-            if coin in positions:
-                continue
             i = loc[coin].get(t)
-            if i is None or i < 1:
+            pos = positions.get(coin)
+            if i is None or pos is None or int(pos["entry_t"]) >= t:
                 continue
-            prev = book["bars"][i - 1]
-            if t - prev["t"] > int(HOUR_MS * 1.5):
+            bar = book["bars"][i]
+            stop = pos.get("stop")
+            if stop is None or float(bar["o"]) > float(stop):
                 continue
-            rsi_prev = book["rsi"][i - 1]
-            atr_prev = book["atr"][i - 1]
-            if not entry_signal(rsi_prev) or atr_prev is None or float(atr_prev) <= 0:
-                continue
-            state = blocked.get(coin)
-            if stop_block_reason_pure(state, t / 1000.0, cool_h=cool_h, rearm=rearm_v):
-                continue
-            if state and not stop_block_reason_pure(state, t / 1000.0, cool_h=cool_h, rearm=rearm_v):
-                blocked.pop(coin, None)
-            pending.append((float(rsi_prev), coin, float(atr_prev), i))
-        pending.sort()
-        for rsi_prev, coin, atr_prev, i in pending:
+            fill = adverse_exit_price(min(float(stop), float(bar["o"])))
+            _record_exit(coin, pos, EXIT_STOP, fill, int(bar["t"]))
+
+        pending = []
+        if len(positions) < cap:
+            for coin, book in books.items():
+                if coin in positions:
+                    continue
+                i = loc[coin].get(t)
+                if i is None or i < 1:
+                    continue
+                prev = book["bars"][i - 1]
+                if t - prev["t"] > int(HOUR_MS * 1.5):
+                    continue
+                rsi_prev = book["rsi"][i - 1]
+                atr_prev = book["atr"][i - 1]
+                if not entry_signal(rsi_prev) or atr_prev is None or float(atr_prev) <= 0:
+                    continue
+                state = blocked.get(coin)
+                if stop_block_reason_pure(state, t / 1000.0, cool_h=cool_h, rearm=rearm_v):
+                    continue
+                if state and not stop_block_reason_pure(state, t / 1000.0, cool_h=cool_h, rearm=rearm_v):
+                    blocked.pop(coin, None)
+                pending.append((float(rsi_prev), coin, float(atr_prev), i))
+            pending.sort()
+        for _rsi_prev, coin, atr_prev, i in pending:
             if len(positions) >= cap:
                 break
             bar = books[coin]["bars"][i]
@@ -280,17 +302,24 @@ def simulate(
                 "entry_t": t,
                 "entry_ms": int(bar["t"]),
             }
-            decided = decide_exit(bar, books[coin]["rsi"][i], positions[coin])
+
+        # Rest of the bar. These exits cannot admit another entry at this open.
+        for coin, book in list(books.items()):
+            i = loc[coin].get(t)
+            pos = positions.get(coin)
+            if i is None or pos is None:
+                continue
+            bar = book["bars"][i]
+            if int(pos["entry_t"]) > t:
+                continue
+            decided = decide_exit(bar, book["rsi"][i], pos)
             if decided is None:
                 continue
             reason, exit_fill, exit_ms = decided
-            trades.append(_close(
-                coin, positions[coin], exit_fill, reason, exit_ms,
-                rates_by_coin.get(coin) or [], notional,
-            ))
-            if reason == EXIT_STOP:
-                blocked[coin] = {"stopped_at": exit_ms / 1000.0, "rearmed": False}
-            del positions[coin]
+            # A pre-existing gap stop was already filled at this open.
+            if int(pos["entry_t"]) < t and reason == EXIT_STOP and exit_ms == int(bar["t"]):
+                continue
+            _record_exit(coin, pos, reason, exit_fill, exit_ms)
 
     trades.sort(key=lambda row: (row["exit_ms"], row["entry_ms"], row["coin"]))
     return trades
@@ -475,23 +504,32 @@ def build_report(
     now_ms: Optional[int] = None,
     cooldown_h: Optional[float] = None,
     rearm: Optional[float] = None,
+    funding_unknown: Optional[set[str]] = None,
 ) -> dict:
     """Headline OOS is the capped book on every non-banned coin with candles.
 
     The current allowlist is scored separately. The recommendation uses
     per-coin books so the concurrent cap does not decide which names look good.
+    Coins in funding_unknown are left out of every scored book. An empty
+    funding list is a successful lookup with no prints, which is a real zero.
     """
     ban_set = {str(c).upper() for c in (ban or set())}
     allow_set = {str(c).upper() for c in (allow or set())}
+    unknown = {str(c).upper() for c in (funding_unknown or set())}
     funding = funding_by_coin or {}
     if cooldown_h is None:
         cooldown_h = cooldown_hours()
     if rearm is None:
         rearm = rearm_level()
-    tradable = {
+    scored_candles = {
         str(coin).upper(): candles
         for coin, candles in (candles_by_coin or {}).items()
-        if str(coin).upper() not in ban_set
+        if str(coin).upper() not in unknown
+    }
+    tradable = {
+        coin: candles
+        for coin, candles in scored_candles.items()
+        if coin not in ban_set
     }
     start, end = span_ms(tradable, now_ms)
     portfolio = simulate(
@@ -518,9 +556,9 @@ def build_report(
     )
     per_coin = _coin_rows(
         {**tradable, **{
-            str(coin).upper(): candles
-            for coin, candles in (candles_by_coin or {}).items()
-            if str(coin).upper() in ban_set
+            coin: candles
+            for coin, candles in scored_candles.items()
+            if coin in ban_set
         }},
         funding,
         start=start,
@@ -576,7 +614,9 @@ def build_report(
             "taker_fee_per_side": TAKER_FEE_PER_SIDE,
             "slippage_per_side": SLIPPAGE_PER_SIDE,
             "funding": "fundingHistory hourly rate summed while the long is open; positive rate is a cost",
+            "funding_complete": not unknown,
         },
+        "funding_unavailable": sorted(unknown),
         "rules": {
             "rsi_entry": RSI_ENTRY,
             "rsi_exit": RSI_EXIT,
@@ -596,7 +636,9 @@ def build_report(
         },
         "universe": {
             "coins_with_candles": len(_books(candles_by_coin, now_ms)),
+            "coins_scored": len(_books(scored_candles, now_ms)),
             "headline_excludes_hard_ban": True,
+            "funding_unavailable_excluded": True,
             "hard_banned_with_candles": sorted(
                 str(c).upper() for c in (candles_by_coin or {}) if str(c).upper() in ban_set
             ),
